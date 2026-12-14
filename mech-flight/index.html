@@ -1,0 +1,745 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>钢羽穿城 · 机甲飞行射击</title>
+<style>
+  html,body{margin:0;height:100%;background:#0b0a1e;overflow:hidden;
+    font-family:system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;color:#e8ecff}
+  canvas{display:block}
+  #overlay{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;
+    background:rgba(8,6,24,.55);cursor:pointer}
+  #overlay.hide{display:none}
+  .card{max-width:520px;padding:28px 34px;border:1px solid rgba(120,220,255,.45);border-radius:10px;
+    background:rgba(14,12,40,.82);box-shadow:0 0 40px rgba(80,200,255,.18);line-height:1.7}
+  .card h1{margin:0 0 4px;font-size:30px;letter-spacing:4px;color:#8fe8ff}
+  .card .sub{margin:0 0 16px;font-size:13px;color:#9aa3c8;letter-spacing:2px}
+  .card table{border-collapse:collapse;margin:8px 0 14px}
+  .card td{padding:2px 14px 2px 0;font-size:15px}
+  .card td:first-child{color:#ffcf6e;white-space:nowrap}
+  .card p{margin:6px 0;font-size:14px;color:#c9cfee}
+  .card .go{margin-top:16px;font-size:17px;color:#fff;text-align:center;animation:blink 1.2s infinite}
+  @keyframes blink{50%{opacity:.35}}
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<div id="overlay"><div class="card" id="card"></div></div>
+<script>
+'use strict';
+/* =========================================================
+   钢羽穿城：单文件机甲飞行射击
+   渲染：Canvas 2D + 手写透视投影（无外部库）
+   坐标：x 向右，y 向上，z 向前；玩家固定在 z=0，世界向 -z 滚动
+   ========================================================= */
+
+const DEMO = new URLSearchParams(location.search).get('demo') === '1';
+const cv = document.getElementById('game');
+const ctx = cv.getContext('2d');
+const overlay = document.getElementById('overlay');
+const card = document.getElementById('card');
+
+// ---------- 常量 ----------
+const NEAR = 0.6, FAR = 280, FOG_START = 35;
+const FOG = [118, 70, 122];                 // 雾色 = 地平线颜色
+const L = norm3(-0.45, 0.8, -0.4);          // 光照方向（指向光源）
+const ARMOR = [214, 222, 236], ARMOR2 = [150, 168, 196], DARK = [58, 64, 84];
+const VISOR = [90, 245, 255], ACCENT = [255, 176, 60], HURT = [255, 110, 110];
+const SHOT_DY = 0.7;                        // 臂炮炮口比机体中心低约 0.7（前倾姿态下）
+
+// ---------- 小工具 ----------
+function norm3(x, y, z) { const l = Math.hypot(x, y, z) || 1; return [x / l, y / l, z / l]; }
+const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+const lerp = (a, b, t) => a + (b - a) * t;
+const rand = (a, b) => a + Math.random() * (b - a);
+function fogAt(d) { const t = clamp((d - FOG_START) / (FAR - FOG_START), 0, 1); return t * t * (3 - 2 * t); }
+function shade(c, br, fog) {               // 光照亮度 + 雾混合 → CSS 颜色
+  const k = br * (1 - fog);
+  return 'rgb(' + ((c[0] * k + FOG[0] * fog) | 0) + ',' + ((c[1] * k + FOG[1] * fog) | 0) + ',' + ((c[2] * k + FOG[2] * fog) | 0) + ')';
+}
+// 3x3 矩阵（行主序）
+function mul(A, B) {
+  const R = new Array(9);
+  for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++)
+    R[i * 3 + j] = A[i * 3] * B[j] + A[i * 3 + 1] * B[3 + j] + A[i * 3 + 2] * B[6 + j];
+  return R;
+}
+function rotX(a) { const c = Math.cos(a), s = Math.sin(a); return [1, 0, 0, 0, c, -s, 0, s, c]; }
+function rotY(a) { const c = Math.cos(a), s = Math.sin(a); return [c, 0, s, 0, 1, 0, -s, 0, c]; }
+function rotZ(a) { const c = Math.cos(a), s = Math.sin(a); return [c, -s, 0, s, c, 0, 0, 0, 1]; }
+function tv(M, x, y, z) { return [M[0] * x + M[1] * y + M[2] * z, M[3] * x + M[4] * y + M[5] * z, M[6] * x + M[7] * y + M[8] * z]; }
+
+// ---------- 画布尺寸 ----------
+let W = 0, H = 0, F = 0, CX = 0, CY = 0, vignette = null;
+function resize() {
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  W = innerWidth; H = innerHeight;
+  cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
+  cv.style.width = W + 'px'; cv.style.height = H + 'px';
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  F = Math.min(W * 0.85, H * 1.1);         // 焦距
+  CX = W / 2; CY = H * 0.40;               // 地平线略高于中线，多露地面
+  vignette = ctx.createRadialGradient(CX, H / 2, Math.min(W, H) * 0.35, CX, H / 2, Math.hypot(W, H) * 0.62);
+  vignette.addColorStop(0, 'rgba(0,0,0,0)'); vignette.addColorStop(1, 'rgba(0,0,10,0.55)');
+}
+addEventListener('resize', resize); resize();
+
+// ---------- 发光贴图（预渲染，用 lighter 叠加） ----------
+function makeGlow(r, g, b) {
+  const c = document.createElement('canvas'); c.width = c.height = 64;
+  const x = c.getContext('2d');
+  const gr = x.createRadialGradient(32, 32, 0, 32, 32, 32);
+  gr.addColorStop(0, 'rgba(255,255,255,1)');
+  gr.addColorStop(0.22, `rgba(${r},${g},${b},0.9)`);
+  gr.addColorStop(0.55, `rgba(${r},${g},${b},0.28)`);
+  gr.addColorStop(1, `rgba(${r},${g},${b},0)`);
+  x.fillStyle = gr; x.fillRect(0, 0, 64, 64);
+  return c;
+}
+const GL = { cyan: makeGlow(70, 220, 255), blue: makeGlow(70, 120, 255), orange: makeGlow(255, 150, 40),
+             red: makeGlow(255, 50, 70), white: makeGlow(255, 240, 220) };
+
+// ---------- 相机与绘制列表 ----------
+const cam = { x: 0, y: 7, z: -9.5 };
+const DL = [];                               // 本帧所有面、光点、线段，按深度排序后画（画家算法）
+const VX = new Float32Array(8), VY = new Float32Array(8), VZ = new Float32Array(8);
+const FACES = [[0, 2, 6, 4], [1, 5, 7, 3], [0, 4, 5, 1], [2, 3, 7, 6], [0, 1, 3, 2], [4, 6, 7, 5]];
+const CLIP = [];
+
+// 把一个面投影到屏幕；跨过近平面的面做裁剪
+function clipProject(f) {
+  let anyIn = false, allIn = true;
+  for (let i = 0; i < 4; i++) { if (VZ[f[i]] >= NEAR) anyIn = true; else allIn = false; }
+  if (!anyIn) return null;
+  const out = [];
+  if (allIn) {
+    for (let i = 0; i < 4; i++) { const k = f[i]; out.push(CX + VX[k] / VZ[k] * F, CY - VY[k] / VZ[k] * F); }
+    return out;
+  }
+  CLIP.length = 0;
+  for (let i = 0; i < 4; i++) {
+    const p = f[i], q = f[(i + 1) & 3];
+    const pin = VZ[p] >= NEAR, qin = VZ[q] >= NEAR;
+    if (pin) CLIP.push(VX[p], VY[p], VZ[p]);
+    if (pin !== qin) {
+      const t = (NEAR - VZ[p]) / (VZ[q] - VZ[p]);
+      CLIP.push(lerp(VX[p], VX[q], t), lerp(VY[p], VY[q], t), NEAR);
+    }
+  }
+  for (let i = 0; i < CLIP.length; i += 3) out.push(CX + CLIP[i] / CLIP[i + 2] * F, CY - CLIP[i + 1] / CLIP[i + 2] * F);
+  return out.length >= 6 ? out : null;
+}
+
+// 长方体：中心、半尺寸、颜色、是否自发光、可选朝向矩阵、排序偏移（贴在别的物体表面时用）
+function addBox(cx, cy, cz, hx, hy, hz, col, emis, M, bias) {
+  const dcx = cx - cam.x, dcy = cy - cam.y, dcz = cz - cam.z;
+  const rad = Math.max(hx, hy, hz) * 1.75;
+  if (dcz + rad < NEAR || dcz - rad > FAR) return;
+  for (let i = 0; i < 8; i++) {
+    let lx = i & 1 ? hx : -hx, ly = i & 2 ? hy : -hy, lz = i & 4 ? hz : -hz;
+    if (M) { const x = M[0] * lx + M[1] * ly + M[2] * lz, y = M[3] * lx + M[4] * ly + M[5] * lz, z = M[6] * lx + M[7] * ly + M[8] * lz; lx = x; ly = y; lz = z; }
+    VX[i] = dcx + lx; VY[i] = dcy + ly; VZ[i] = dcz + lz;
+  }
+  const dist = Math.hypot(dcx, dcy, dcz), fog = fogAt(dist);
+  for (let n = 0; n < 6; n++) {
+    const f = FACES[n];
+    const fx = (VX[f[0]] + VX[f[1]] + VX[f[2]] + VX[f[3]]) * 0.25;
+    const fy = (VY[f[0]] + VY[f[1]] + VY[f[2]] + VY[f[3]]) * 0.25;
+    const fz = (VZ[f[0]] + VZ[f[1]] + VZ[f[2]] + VZ[f[3]]) * 0.25;
+    let nx = fx - dcx, ny = fy - dcy, nz = fz - dcz;         // 面中心减体中心 = 外法线方向
+    const nl = Math.hypot(nx, ny, nz) || 1; nx /= nl; ny /= nl; nz /= nl;
+    if (nx * fx + ny * fy + nz * fz >= 0) continue;          // 背面剔除（相机在原点）
+    const pts = clipProject(f);
+    if (!pts) continue;
+    const br = emis ? 1 : 0.3 + 0.7 * Math.max(0, nx * L[0] + ny * L[1] + nz * L[2]);
+    DL.push({ d: dist - (bias || 0), t: 0, p: pts, c: shade(col, br, emis ? fog * 0.6 : fog) });
+  }
+}
+// 发光点
+function addGlow(x, y, z, size, img, alpha) {
+  const dz = z - cam.z; if (dz < NEAR || dz > FAR) return;
+  const s = size * F / dz;
+  const a = alpha * (1 - fogAt(dz) * 0.8);
+  if (s < 0.3 || a <= 0.01) return;
+  DL.push({ d: Math.hypot(x - cam.x, y - cam.y, dz) - 0.3, t: 1, x: CX + (x - cam.x) / dz * F, y: CY - (y - cam.y) / dz * F, s, img, a });
+}
+// 发光线段（子弹拖尾）
+function addLine(x1, y1, z1, x2, y2, z2, w, col) {
+  const a = z1 - cam.z, b = z2 - cam.z; if (a < NEAR || b < NEAR) return;
+  DL.push({ d: Math.hypot(x1 - cam.x, y1 - cam.y, a), t: 2, x1: CX + (x1 - cam.x) / a * F, y1: CY - (y1 - cam.y) / a * F,
+            x2: CX + (x2 - cam.x) / b * F, y2: CY - (y2 - cam.y) / b * F, w: Math.max(1, w * F / a), c: col });
+}
+
+// ---------- 输入 ----------
+const keys = {};
+addEventListener('keydown', e => {
+  keys[e.code] = true;
+  if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) e.preventDefault();
+  if (e.code === 'KeyR') startGame();
+  else if ((e.code === 'Space' || e.code === 'Enter') && G.state === 'title') startGame();
+  else if (e.code === 'Enter' && G.state === 'over') startGame();
+});
+addEventListener('keyup', e => { keys[e.code] = false; });
+addEventListener('blur', () => { for (const k in keys) keys[k] = false; });
+overlay.addEventListener('click', () => { if (G.state !== 'play') startGame(); });
+
+// ---------- 游戏状态 ----------
+const G = { state: 'title', score: 0, hp: 100, dist: 0, speed: 30, energy: 100, inv: 0, shake: 0, flash: 0,
+            fireCd: 0, side: 0, overT: 0, time: 0, obsIn: 0, droneIn: 0, bldIn: 0, kills: 0, boosting: false };
+const P = { x: 0, y: 5, vx: 0, vy: 0, dead: false };
+let buildings = [], obstacles = [], drones = [], shots = [], orbs = [], parts = [];
+const AI = { tx: 0, ty: 5, boost: false };
+
+function spawnBuildingRow(z) {
+  for (const side of [-1, 1]) {
+    if (Math.random() < 0.88) {
+      const hx = rand(2.5, 5), hz = rand(3, 4.8), hy = rand(5, 26) * (Math.random() < 0.25 ? 1.8 : 1);
+      buildings.push({ x: side * (13 + hx + rand(0, 4)), y: hy, z, hx, hy, hz,
+        col: [rand(40, 62) | 0, rand(46, 70) | 0, rand(80, 110) | 0],
+        band: Math.random() < 0.55 ? rand(0.3, 0.9) : -1,
+        neon: Math.random() < 0.5 ? [255, 70, 190] : [70, 225, 255], win: Math.random() < 0.6 });
+    }
+    if (Math.random() < 0.6) {                    // 外侧第二排，更高更远
+      const hx = rand(4, 7), hy = rand(15, 50);
+      buildings.push({ x: side * rand(30, 46), y: hy, z: z + rand(-3, 3), hx, hy, hz: rand(4, 6),
+        col: [rand(36, 52) | 0, rand(40, 58) | 0, rand(72, 96) | 0], band: -1, neon: null, win: false });
+    }
+  }
+}
+
+function resetWorld() {
+  buildings = []; obstacles = []; drones = []; shots = []; orbs = []; parts = [];
+  for (let z = -15; z < FAR; z += 11) spawnBuildingRow(z);
+  G.bldIn = 11; G.obsIn = 90; G.droneIn = 60;
+}
+
+function startGame() {
+  resetWorld();
+  Object.assign(G, { state: 'play', score: 0, hp: 100, dist: 0, speed: 38, energy: 100, inv: 0, shake: 0, flash: 0,
+                     fireCd: 0, overT: 0, kills: 0, boosting: false });
+  Object.assign(P, { x: 0, y: 5, vx: 0, vy: 0, dead: false });
+  AI.tx = 0; AI.ty = 5; AI.boost = false;
+  spawnObstacle(190); spawnDrones(140);      // 开局几秒内就有目标
+  overlay.classList.add('hide');
+}
+
+function showTitle() {
+  card.innerHTML = `<h1>钢羽穿城</h1><div class="sub">人形机甲 · 城市低空突防</div>
+    <table>
+      <tr><td>W A S D / 方向键</td><td>上下左右移动</td></tr>
+      <tr><td>空格</td><td>双臂光炮射击</td></tr>
+      <tr><td>Shift</td><td>冲刺（消耗推进能量）</td></tr>
+      <tr><td>R</td><td>随时重新开始</td></tr>
+    </table>
+    <p>击落前方无人机 +100 分，飞行距离也计分。</p>
+    <p>撞上橙色障碍、无人机，或被红色光弹击中都会扣血，血量归零即结束。</p>
+    <p>网址末尾加 <b>?demo=1</b> 可看自动演示。</p>
+    <div class="go">按 空格 或 回车 开始</div>`;
+  overlay.classList.remove('hide');
+}
+function showOver() {
+  card.innerHTML = `<h1>机体失联</h1><div class="sub">MISSION END</div>
+    <p style="font-size:18px">得分 <b style="color:#ffcf6e">${G.score | 0}</b>　击落 <b>${G.kills}</b>　航程 <b>${(G.dist / 1000).toFixed(2)} km</b></p>
+    <div class="go">按 R 重新开始</div>`;
+  overlay.classList.remove('hide');
+}
+
+// ---------- 生成障碍与敌机 ----------
+const OBS_COL = [196, 108, 46], OBS_COL2 = [120, 128, 158];
+function spawnObstacle(z) {
+  const d = Math.min(1, G.dist / 6000);
+  const r = Math.random();
+  const o = { z, boxes: [], hit: false };
+  if (r < 0.38) {                                   // 地面立柱
+    const n = Math.random() < 0.3 + d * 0.4 ? 2 : 1;
+    for (let i = 0; i < n; i++) {
+      const hx = rand(1.2, 2.4), h = Math.random() < 0.35 ? 22 : rand(5, 11);
+      o.boxes.push({ x: rand(-8.5, 8.5), y: h / 2, dz: i * rand(-6, 6), hx, hy: h / 2, hz: hx, col: OBS_COL, strip: true });
+    }
+  } else if (r < 0.62) {                            // 横梁（从上方或下方过）
+    const y = rand(3.2, 10);
+    o.boxes.push({ x: 0, y, dz: 0, hx: 11, hy: 0.7, hz: 0.8, col: OBS_COL, strip: true });
+    o.boxes.push({ x: -11.6, y: y / 2, dz: 0, hx: 0.6, hy: y / 2, hz: 0.6, col: OBS_COL2 });
+    o.boxes.push({ x: 11.6, y: y / 2, dz: 0, hx: 0.6, hy: y / 2, hz: 0.6, col: OBS_COL2 });
+  } else if (r < 0.8 && G.dist > 600) {             // 带开口的闸门墙
+    const hw = 3.6 - d * 0.6, hh = 2.7 - d * 0.4;
+    const gx = rand(-6, 6), gy = rand(4, 10.5);
+    const l = gx - hw, rr = gx + hw, b = gy - hh, t = gy + hh, T = 17, Wd = 12;
+    o.boxes.push({ x: (-Wd + l) / 2, y: T / 2, dz: 0, hx: (l + Wd) / 2, hy: T / 2, hz: 0.6, col: OBS_COL2 });
+    o.boxes.push({ x: (rr + Wd) / 2, y: T / 2, dz: 0, hx: (Wd - rr) / 2, hy: T / 2, hz: 0.6, col: OBS_COL2 });
+    o.boxes.push({ x: gx, y: (t + T) / 2, dz: 0, hx: hw, hy: (T - t) / 2, hz: 0.6, col: OBS_COL, strip: true });
+    o.boxes.push({ x: gx, y: b / 2, dz: 0, hx: hw, hy: b / 2, hz: 0.6, col: OBS_COL });
+  } else {                                          // 悬浮方块群
+    const n = 2 + (Math.random() * (2 + d * 2) | 0);
+    for (let i = 0; i < n; i++) {
+      const s = rand(0.9, 1.8);
+      o.boxes.push({ x: rand(-9, 9), y: rand(2, 12), dz: rand(-8, 8), hx: s, hy: s, hz: s, col: OBS_COL, strip: true });
+    }
+  }
+  obstacles.push(o);
+}
+function spawnDrones(z) {
+  const d = Math.min(1, G.dist / 5000);
+  const n = 1 + (Math.random() < 0.3 + d * 0.5 ? 1 : 0) + (Math.random() < d * 0.4 ? 1 : 0);
+  for (let i = 0; i < n; i++) {
+    drones.push({ bx: rand(-7, 7), x: 0, y: rand(2.5, 11), z: z + i * 8, v: rand(6, 14), amp: rand(1, 4),
+                  f: rand(0.8, 2), ph: rand(0, 6), spin: rand(0, 6), hp: 2, hitT: 0, fireT: rand(1, 3) });
+  }
+}
+
+// ---------- 特效 ----------
+function explode(x, y, z, scale) {
+  for (let i = 0; i < 22 * scale; i++) {
+    const a = rand(0, Math.PI * 2), b = rand(-1, 1), s = rand(4, 16) * scale;
+    parts.push({ x, y, z, vx: Math.cos(a) * s * Math.sqrt(1 - b * b), vy: b * s, vz: Math.sin(a) * s * Math.sqrt(1 - b * b),
+                 life: rand(0.4, 0.9), max: 0.9, size: rand(0.6, 1.4) * scale, img: Math.random() < 0.3 ? GL.white : GL.orange });
+  }
+}
+function sparks(x, y, z, img) {
+  for (let i = 0; i < 6; i++) parts.push({ x, y, z, vx: rand(-6, 6), vy: rand(-6, 6), vz: rand(-8, 2), life: rand(0.15, 0.35), max: 0.35, size: 0.4, img });
+}
+function damage(n) {
+  if (G.inv > 0 || G.state !== 'play') return;
+  G.hp -= n; G.inv = 0.9; G.flash = 0.55; G.shake = 0.6;
+  if (G.hp <= 0) {
+    G.hp = 0; G.state = 'over'; G.overT = 0; P.dead = true;
+    explode(P.x, P.y, 0, 2.2);
+    if (!DEMO) showOver();
+  }
+}
+
+// ---------- 自动演示：在候选位置中挑最安全、且对准敌机的一处 ----------
+// 位置 (cx,cy) 的碰撞风险：前方障碍（越近越重）、来袭光弹、迎面无人机；
+// 另查从当前位置过去的中点，免得半路撞上近处障碍
+function danger(cx, cy) {
+  let s = 0;
+  const mx = (cx + P.x) / 2, my = (cy + P.y) / 2;
+  for (const o of obstacles) for (const b of o.boxes) {
+    const z0 = o.z + b.dz - b.hz, z1 = o.z + b.dz + b.hz;
+    if (z1 < -2 || z0 > 80) continue;
+    if (Math.abs(cx - b.x) < b.hx + 1.8 && Math.abs(cy - b.y) < b.hy + 2.1) s += 600 / (1 + Math.max(0, z0) * 0.07);
+    if (z0 < 22 && Math.abs(mx - b.x) < b.hx + 1.4 && Math.abs(my - b.y) < b.hy + 1.7) s += 250;
+  }
+  for (const o of orbs) if (o.z < 45 && o.z > -1 && Math.abs(cx - o.x) < 2 && Math.abs(cy - o.y) < 2) s += 90;
+  for (const d of drones) if (d.z < 25 && d.z > -2 && Math.abs(cx - d.x) < 2.4 && Math.abs(cy - d.y) < 2.2) s += 120;
+  return s;
+}
+function aiControl() {
+  // 目标：最近的前方无人机；按子弹飞到它所需时间预判它的横向位置（提前量）
+  let tgt = null;
+  for (const d of drones) if (d.z > 10 && d.z < 160 && (!tgt || d.z < tgt.z)) tgt = d;
+  let ax = 0, ay = 0;
+  if (tgt) {
+    const th = tgt.z / (170 + G.speed + tgt.v);
+    ax = clamp(tgt.bx + Math.sin((G.time + th) * tgt.f + tgt.ph) * tgt.amp, -9.5, 9.5);
+    ay = clamp(tgt.y + SHOT_DY, 1.6, 13);          // 炮口偏低，机体要比目标高一点
+  }
+  let best = Infinity, bx = P.x, by = P.y;
+  for (let cx = -8.5; cx <= 8.5; cx += 1.7) for (let cy = 2; cy <= 12.5; cy += 1.15) {
+    let s = ((cx - P.x) ** 2 + (cy - P.y) ** 2) * 0.03 + ((cx - AI.tx) ** 2 + (cy - AI.ty) ** 2) * 0.015 + danger(cx, cy);
+    if (tgt) s += ((cx - ax) ** 2 + (cy - ay) ** 2) * 0.05;
+    if (s < best) { best = s; bx = cx; by = cy; }
+  }
+  // 瞄准点本身安全就直接飞过去（网格太粗，对不准）
+  if (tgt && danger(ax, ay) < 5) { bx = ax; by = ay; }
+  AI.tx = bx; AI.ty = by;
+  // 冲刺：前方 90 内没有障碍且能量充足时
+  let clear = true;
+  for (const o of obstacles) if (o.z < 90 && o.z > -5) { clear = false; break; }
+  if (AI.boost) { if (G.energy < 20 || !clear) AI.boost = false; }
+  else if (clear && G.energy > 70 && !tgt) AI.boost = true;
+  // 对准就开火；任何一架无人机落在弹道附近也开火
+  let fire = !!tgt && Math.abs(ax - P.x) < 1.8 && Math.abs(ay - P.y) < 1.5;
+  for (const d of drones) if (d.z > 5 && d.z < 170 && Math.abs(d.x - P.x) < 2 && Math.abs(d.y + SHOT_DY - P.y) < 1.6) fire = true;
+  // 比例加阻尼控制，避免来回过冲
+  return { ix: clamp((bx - P.x) * 0.6 - P.vx * 0.04, -1, 1), iy: clamp((by - P.y) * 0.75 - P.vy * 0.05, -1, 1), fire, boost: AI.boost };
+}
+
+// ---------- 更新 ----------
+function update(dt) {
+  G.time += dt;
+  let ix = 0, iy = 0, fire = false, boost = false;
+  if (G.state === 'play') {
+    if (DEMO) { const a = aiControl(); ix = a.ix; iy = a.iy; fire = a.fire; boost = a.boost; }
+    else {
+      ix = (keys.KeyD || keys.ArrowRight ? 1 : 0) - (keys.KeyA || keys.ArrowLeft ? 1 : 0);
+      iy = (keys.KeyW || keys.ArrowUp ? 1 : 0) - (keys.KeyS || keys.ArrowDown ? 1 : 0);
+      fire = !!keys.Space; boost = !!(keys.ShiftLeft || keys.ShiftRight);
+    }
+  } else if (!P.dead) {                     // 标题画面：机甲缓慢摆动
+    ix = Math.sin(G.time * 0.7) * 0.4; iy = (5 + Math.sin(G.time * 0.9) * 1.5 - P.y) * 0.5;
+  }
+
+  // 速度与冲刺
+  const base = G.state === 'play' ? 38 + Math.min(30, G.dist / 450) : 28;
+  G.boosting = boost && G.energy > 1;
+  if (G.boosting) G.energy = Math.max(0, G.energy - 38 * dt); else G.energy = Math.min(100, G.energy + 13 * dt);
+  G.speed = lerp(G.speed, G.boosting ? base * 1.9 : base, Math.min(1, dt * 3));
+  const dz = G.speed * dt;
+
+  // 机甲运动（带惯性）
+  P.vx += (ix * 16 - P.vx) * Math.min(1, dt * 7);
+  P.vy += (iy * 13 - P.vy) * Math.min(1, dt * 7);
+  P.x += P.vx * dt; P.y += P.vy * dt;
+  if (P.x < -9.5 || P.x > 9.5) { P.x = clamp(P.x, -9.5, 9.5); P.vx = 0; }
+  if (P.y < 1.6 || P.y > 13) { P.y = clamp(P.y, 1.6, 13); P.vy = 0; }
+
+  if (G.state === 'play') { G.dist += dz; G.score += dz * 0.1; }
+  G.inv = Math.max(0, G.inv - dt); G.flash = Math.max(0, G.flash - dt * 1.6); G.shake = Math.max(0, G.shake - dt * 1.8);
+
+  // 世界滚动与生成
+  G.bldIn -= dz;
+  while (G.bldIn <= 0) { spawnBuildingRow(FAR + 8 + G.bldIn); G.bldIn += 11; }
+  for (const b of buildings) b.z -= dz;
+  buildings = buildings.filter(b => b.z + b.hz > cam.z - 2);
+
+  if (G.state === 'play') {
+    const d = Math.min(1, G.dist / 6000);
+    G.obsIn -= dz; if (G.obsIn <= 0) { spawnObstacle(FAR); G.obsIn = rand(38, 64) - d * 16; }
+    G.droneIn -= dz; if (G.droneIn <= 0) { spawnDrones(FAR); G.droneIn = rand(55, 100) - d * 25; }
+  }
+  for (const o of obstacles) o.z -= dz;
+  obstacles = obstacles.filter(o => o.z > cam.z - 15);
+
+  // 无人机：迎面飞来、左右摆动、发射光弹
+  for (const d of drones) {
+    d.z -= dz + d.v * dt; d.spin += dt * 2.5; d.hitT = Math.max(0, d.hitT - dt);
+    d.x = clamp(d.bx + Math.sin(G.time * d.f + d.ph) * d.amp, -9.5, 9.5);
+    d.fireT -= dt;
+    if (G.state === 'play' && d.fireT <= 0 && d.z > 35 && d.z < 170) {
+      d.fireT = rand(1.8, 3.6) - Math.min(1, G.dist / 6000);
+      const t = d.z / (G.speed + 26);
+      orbs.push({ x: d.x, y: d.y, z: d.z - 1, vx: (P.x - d.x) / t, vy: (P.y - d.y) / t });
+    }
+  }
+  for (const o of orbs) { o.x += o.vx * dt; o.y += o.vy * dt; o.z -= dz + 26 * dt; }
+  orbs = orbs.filter(o => o.z > cam.z);
+
+  // 玩家射击（左右臂交替）
+  G.fireCd -= dt;
+  if (fire && G.fireCd <= 0 && G.state === 'play') {
+    G.fireCd = 0.09; G.side ^= 1;
+    const M = mechMatrix(), tip = tv(M, G.side ? 0.86 : -0.86, -0.42, 0.95);
+    shots.push({ x: P.x + tip[0], y: P.y + tip[1], z: tip[2], pz: tip[2] });
+  }
+  for (const s of shots) { s.pz = s.z; s.z += 170 * dt; }
+
+  // 子弹命中
+  for (const s of shots) {
+    if (s.dead) continue;
+    for (const d of drones) {
+      if (d.dead) continue;
+      if (Math.abs(s.x - d.x) < 1.6 && Math.abs(s.y - d.y) < 1.3 && d.z > s.pz - 2.5 && d.z < s.z + 2.5) {
+        s.dead = true; d.hp--; d.hitT = 0.12; sparks(s.x, s.y, d.z - 0.8, GL.cyan);
+        if (d.hp <= 0) { d.dead = true; G.score += 100; G.kills++; explode(d.x, d.y, d.z, 1); }
+        break;
+      }
+    }
+    if (s.dead) continue;
+    for (const o of obstacles) for (const b of o.boxes) {
+      const bz = o.z + b.dz;
+      if (!s.dead && Math.abs(s.x - b.x) < b.hx && Math.abs(s.y - b.y) < b.hy && s.z > bz - b.hz && s.pz < bz + b.hz) {
+        s.dead = true; sparks(s.x, s.y, bz - b.hz, GL.orange);
+      }
+    }
+  }
+  shots = shots.filter(s => !s.dead && s.z < FAR);
+
+  // 玩家碰撞（包围盒；z 方向按本帧扫过的区间判定，高速冲刺也不会穿过薄墙）
+  if (G.state === 'play') {
+    const hx = 0.85, hy = 1.25, hz = 0.7;
+    for (const o of obstacles) {
+      if (o.hit) continue;
+      for (const b of o.boxes) {
+        const bz = o.z + b.dz;
+        if (Math.abs(P.x - b.x) < hx + b.hx && Math.abs(P.y - b.y) < hy + b.hy && bz - b.hz - hz < 0 && bz + b.hz + hz + dz > 0) {
+          o.hit = true; damage(25); sparks(P.x, P.y, 0.8, GL.orange); sparks(P.x, P.y, 0.8, GL.white); break;
+        }
+      }
+    }
+    for (const d of drones) if (!d.dead && Math.abs(P.x - d.x) < 1.7 && Math.abs(P.y - d.y) < 1.5 && d.z < 1.4 && d.z + dz + d.v * dt > -1.4) {
+      d.dead = true; explode(d.x, d.y, d.z, 1); damage(20);
+    }
+    for (const o of orbs) if (!o.dead && Math.abs(P.x - o.x) < 1.0 && Math.abs(P.y - o.y) < 1.3 && o.z < 1.0 && o.z + dz + 26 * dt > -1.0) {
+      o.dead = true; sparks(o.x, o.y, o.z, GL.red); damage(12);
+    }
+  }
+  drones = drones.filter(d => !d.dead && d.z > cam.z);
+  orbs = orbs.filter(o => !o.dead);
+
+  // 粒子
+  for (const p of parts) { p.x += p.vx * dt; p.y += p.vy * dt; p.z += p.vz * dt - dz; p.vx *= 0.97; p.vy *= 0.97; p.vz *= 0.97; p.life -= dt; }
+  parts = parts.filter(p => p.life > 0);
+
+  // 结束后：演示模式自动重开
+  if (G.state === 'over') { G.overT += dt; if (DEMO && G.overT > 3) startGame(); }
+
+  // 相机跟随（带延迟），冲刺时后拉
+  cam.x = lerp(cam.x, P.x * 0.75, Math.min(1, dt * 4));
+  cam.y = lerp(cam.y, P.y + 2.6, Math.min(1, dt * 4));
+  cam.z = lerp(cam.z, G.boosting ? -11.5 : -9.5, Math.min(1, dt * 3));
+}
+
+// 机甲姿态：前倾飞行，左右移动时侧倾
+function mechMatrix() {
+  const pitch = 0.32 - P.vy * 0.025, roll = -P.vx * 0.045, yaw = P.vx * 0.018;
+  return mul(rotZ(roll), mul(rotY(yaw), rotX(pitch)));
+}
+
+// ---------- 绘制各物体 ----------
+const MECH_PARTS = [
+  // 局部中心 x,y,z,  半尺寸 x,y,z,  颜色, 自发光
+  [0, 0.05, 0, .55, .55, .35, ARMOR],          // 躯干
+  [0, 0.15, .32, .38, .32, .08, ARMOR2],       // 胸甲
+  [0, .84, .05, .24, .2, .24, ARMOR],          // 头
+  [0, .84, .3, .17, .05, .02, VISOR, true],    // 面罩
+  [0, 1.1, -.02, .03, .12, .03, ACCENT, true], // 天线
+  [-.84, .42, 0, .3, .22, .33, ARMOR2], [.84, .42, 0, .3, .22, .33, ARMOR2],  // 肩
+  [-.86, -.05, .05, .17, .42, .19, DARK], [.86, -.05, .05, .17, .42, .19, DARK], // 上臂
+  [-.86, -.42, .45, .16, .16, .42, ARMOR], [.86, -.42, .45, .16, .16, .42, ARMOR], // 臂炮
+  [0, -.68, 0, .38, .18, .28, DARK],           // 腰
+  [0, .22, -.52, .46, .46, .2, ARMOR2],        // 背包推进器
+  [-.26, -.12, -.78, .13, .15, .1, DARK], [.26, -.12, -.78, .13, .15, .1, DARK], // 喷口
+  [-.78, .38, -.6, .34, .05, .17, ARMOR], [.78, .38, -.6, .34, .05, .17, ARMOR], // 背翼
+  [-.3, .48, -.73, .08, .08, .01, VISOR, true], [.3, .48, -.73, .08, .08, .01, VISOR, true], // 背灯
+];
+function drawMech() {
+  // 受伤时机身闪红（始终画出机甲，不再整帧隐藏）
+  const hurt = G.inv > 0 && G.state === 'play' && ((G.time * 18) | 0) % 2 === 1;
+  const M = mechMatrix(), ox = P.x, oy = P.y, oz = 0;
+  for (const q of MECH_PARTS) {
+    const c = tv(M, q[0], q[1], q[2]);
+    addBox(ox + c[0], oy + c[1], oz + c[2], q[3], q[4], q[5], hurt && !q[7] ? HURT : q[6], q[7], M);
+  }
+  // 腿：髋部为轴向后摆
+  const fl = Math.sin(G.time * 3) * 0.06;
+  for (const sx of [-0.25, 0.25]) {
+    const a = 0.55 + fl * (sx > 0 ? 1 : -1), b = a + 0.35;
+    const hip = [sx, -0.78, 0];
+    const th = [hip[0], hip[1] - 0.4 * Math.cos(a), hip[2] - 0.4 * Math.sin(a)];
+    const kn = [hip[0], hip[1] - 0.8 * Math.cos(a), hip[2] - 0.8 * Math.sin(a)];
+    const sh = [kn[0], kn[1] - 0.42 * Math.cos(b), kn[2] - 0.42 * Math.sin(b)];
+    const ft = [kn[0], kn[1] - 0.86 * Math.cos(b), kn[2] - 0.86 * Math.sin(b)];
+    let c = tv(M, th[0], th[1], th[2]);
+    addBox(ox + c[0], oy + c[1], oz + c[2], .16, .4, .18, ARMOR2, false, mul(M, rotX(a)));
+    c = tv(M, sh[0], sh[1], sh[2]);
+    addBox(ox + c[0], oy + c[1], oz + c[2], .16, .43, .19, ARMOR, false, mul(M, rotX(b)));
+    const fp = tv(M, ft[0], ft[1], ft[2]), fd = tv(M, 0, -Math.cos(b), -Math.sin(b));
+    flame(ox + fp[0], oy + fp[1], oz + fp[2], fd, 0.9, 0.35);
+  }
+  // 背包主喷口火焰
+  const dir = tv(M, 0, -0.22, -1);
+  for (const sx of [-0.26, 0.26]) {
+    const p = tv(M, sx, -0.12, -0.9);
+    flame(ox + p[0], oy + p[1], oz + p[2], dir, G.boosting ? 3.6 : 1.8, G.boosting ? 0.75 : 0.55);
+  }
+}
+function flame(x, y, z, d, len, sc) {
+  for (let k = 0; k < 6; k++) {
+    const t = k / 5, j = 0.8 + Math.random() * 0.4;
+    addGlow(x + d[0] * len * t, y + d[1] * len * t, z + d[2] * len * t, sc * (1 - t * 0.65) * j,
+            k === 0 ? GL.white : k < 3 ? GL.cyan : GL.blue, 0.9 - t * 0.5);
+  }
+}
+function drawBuilding(b) {
+  addBox(b.x, b.y, b.z, b.hx, b.hy, b.hz, b.col, false, null);
+  if (b.band > 0) addBox(b.x, b.hy * 2 * b.band, b.z, b.hx + 0.08, 0.18, b.hz + 0.08, b.neon, true, null, 2);
+  if (b.win && b.z - cam.z < 170) {                  // 朝向航道一侧的窗带（太远的省掉）
+    const sx = b.x > 0 ? b.x - b.hx - 0.05 : b.x + b.hx + 0.05;
+    for (let y = 3; y < b.hy * 2 - 2; y += 4.5) addBox(sx, y, b.z, 0.04, 0.5, b.hz * 0.8, [255, 214, 140], true, null);
+  }
+}
+function drawDrone(d) {
+  const M = rotY(d.spin), body = d.hitT > 0 ? [255, 255, 255] : [72, 78, 98];
+  addBox(d.x, d.y, d.z, .75, .28, .75, body, d.hitT > 0, mul(M, rotY(Math.PI / 4)));
+  addBox(d.x, d.y + 0.36, d.z, .32, .12, .32, [110, 116, 140], false, M);
+  for (const s of [-1, 1]) {
+    const c = tv(M, s * 1.3, 0, 0);
+    addBox(d.x + c[0], d.y + c[1], d.z + c[2], .38, .08, .38, [96, 100, 124], false, M);
+    addGlow(d.x + c[0], d.y + c[1] - 0.12, d.z + c[2], 0.45, GL.red, 0.5);
+  }
+  addBox(d.x, d.y - 0.05, d.z - 0.8, .22, .1, .04, [255, 60, 80], true, null);  // 红色光眼
+  addGlow(d.x, d.y - 0.05, d.z - 0.85, 0.9, GL.red, 0.9);
+}
+
+// ---------- 背景：天空、远景、地面网格 ----------
+const SKYLINE = []; for (let i = 0; i < 90; i++) SKYLINE.push(Math.random() * 0.8 + 0.2 * Math.random());
+function drawBackground() {
+  const sky = ctx.createLinearGradient(0, 0, 0, CY);
+  sky.addColorStop(0, '#0c0a26'); sky.addColorStop(0.55, '#3a2462'); sky.addColorStop(1, `rgb(${FOG})`);
+  ctx.fillStyle = sky; ctx.fillRect(0, 0, W, CY + 1);
+  // 远处的大月亮（暖色发光）
+  const sx = CX + W * 0.2 - cam.x * 2, sy = CY - H * 0.13, sr = Math.min(W, H) * 0.1;
+  const sg = ctx.createRadialGradient(sx, sy, sr * 0.2, sx, sy, sr * 2.6);
+  sg.addColorStop(0, 'rgba(255,210,170,0.9)'); sg.addColorStop(0.38, 'rgba(255,140,140,0.35)'); sg.addColorStop(1, 'rgba(255,120,160,0)');
+  ctx.fillStyle = sg; ctx.fillRect(sx - sr * 2.6, sy - sr * 2.6, sr * 5.2, sr * 5.2);
+  ctx.fillStyle = '#ffd9b8'; ctx.beginPath(); ctx.arc(sx, sy, sr, 0, Math.PI * 2); ctx.fill();
+  // 远景城市剪影（视差）
+  ctx.fillStyle = 'rgb(92,54,104)';
+  ctx.beginPath(); ctx.moveTo(0, CY + 1);
+  const step = W / 60, off = (-cam.x * 3) % step;
+  for (let i = -1; i < 62; i++) {
+    const h = SKYLINE[(i + 90 + Math.floor(-cam.x * 3 / step)) % 90 | 0] * H * 0.07;
+    const x = i * step + off;
+    ctx.lineTo(x, CY - h); ctx.lineTo(x + step * 0.85, CY - h);
+  }
+  ctx.lineTo(W, CY + 1); ctx.closePath(); ctx.fill();
+  // 地面
+  const gg = ctx.createLinearGradient(0, CY, 0, H);
+  gg.addColorStop(0, `rgb(${FOG})`); gg.addColorStop(0.18, '#2a1a44'); gg.addColorStop(1, '#0d0b20');
+  ctx.fillStyle = gg; ctx.fillRect(0, CY, W, H - CY);
+  // 横向网格线：随航程向后移动，越远越淡
+  const gy = -cam.y;                       // 地面相对相机的高度
+  const sp = 8, phase = G.dist % sp;
+  ctx.lineWidth = 1;
+  for (let z = -phase - 2 * sp; z < FAR; z += sp) {     // 从相机脚下开始画
+    const dz = z - cam.z; if (dz < NEAR) continue;
+    const y = CY - gy / dz * F, a = (1 - fogAt(dz)) * 0.55;
+    if (a < 0.02) continue;
+    ctx.strokeStyle = `rgba(110,210,255,${a.toFixed(3)})`;
+    ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke();
+  }
+  // 纵向网格线：汇向消失点
+  const lg = ctx.createLinearGradient(0, CY, 0, H);
+  lg.addColorStop(0, 'rgba(255,90,200,0)'); lg.addColorStop(0.25, 'rgba(255,90,200,0.25)'); lg.addColorStop(1, 'rgba(255,110,210,0.6)');
+  ctx.strokeStyle = lg; ctx.beginPath();
+  const z1 = FAR, z0 = 1.5;
+  for (let x = -60; x <= 60; x += 5) {
+    ctx.moveTo(CX + (x - cam.x) / z1 * F, CY - gy / z1 * F);
+    ctx.lineTo(CX + (x - cam.x) / z0 * F, CY - gy / z0 * F);
+  }
+  ctx.stroke();
+  // 机甲在地面的投影
+  if (!P.dead) {
+    const dz = -cam.z, s = F / dz, k = clamp(1 - P.y / 16, 0.2, 1);
+    ctx.fillStyle = `rgba(0,0,0,${(0.45 * k).toFixed(3)})`;
+    ctx.beginPath(); ctx.ellipse(CX + (P.x - cam.x) * s, CY - gy * s, 1.3 * s * (1.2 - k * 0.3), 0.35 * s, 0, 0, Math.PI * 2); ctx.fill();
+  }
+}
+
+// ---------- 主绘制 ----------
+function render() {
+  // 受击震屏：临时偏移相机
+  const shx = G.shake > 0 ? rand(-1, 1) * G.shake * 0.5 : 0, shy = G.shake > 0 ? rand(-1, 1) * G.shake * 0.5 : 0;
+  cam.x += shx; cam.y += shy;
+  drawBackground();
+  DL.length = 0;
+  for (const b of buildings) drawBuilding(b);
+  for (const o of obstacles) for (const b of o.boxes) {
+    const z = o.z + b.dz;
+    addBox(b.x, b.y, z, b.hx, b.hy, b.hz, b.col, false, null);
+    if (b.strip) addBox(b.x, b.y + b.hy - 0.18, z - b.hz - 0.04, b.hx, 0.12, 0.04, [255, 200, 70], true, null);
+  }
+  for (const d of drones) drawDrone(d);
+  if (!P.dead) drawMech();
+  for (const s of shots) { addLine(s.x, s.y, s.z, s.x, s.y, Math.max(s.z - 4, cam.z + 1), 0.09, 'rgba(120,235,255,0.95)'); addGlow(s.x, s.y, s.z, 0.45, GL.cyan, 0.9); }
+  for (const o of orbs) { addGlow(o.x, o.y, o.z, 1.1, GL.red, 1); addGlow(o.x, o.y, o.z, 0.4, GL.white, 0.8); }
+  for (const p of parts) addGlow(p.x, p.y, p.z, p.size, p.img, clamp(p.life / p.max, 0, 1));
+
+  DL.sort((a, b) => b.d - a.d);
+  for (const it of DL) {
+    if (it.t === 0) {
+      const p = it.p; ctx.fillStyle = it.c; ctx.beginPath(); ctx.moveTo(p[0], p[1]);
+      for (let i = 2; i < p.length; i += 2) ctx.lineTo(p[i], p[i + 1]);
+      ctx.closePath(); ctx.fill();
+    } else {
+      ctx.globalCompositeOperation = 'lighter';
+      if (it.t === 1) { ctx.globalAlpha = it.a; ctx.drawImage(it.img, it.x - it.s, it.y - it.s, it.s * 2, it.s * 2); ctx.globalAlpha = 1; }
+      else { ctx.strokeStyle = it.c; ctx.lineWidth = it.w; ctx.lineCap = 'round'; ctx.beginPath(); ctx.moveTo(it.x1, it.y1); ctx.lineTo(it.x2, it.y2); ctx.stroke(); }
+      ctx.globalCompositeOperation = 'source-over';
+    }
+  }
+  cam.x -= shx; cam.y -= shy;
+
+  // 冲刺速度线
+  if (G.boosting) {
+    ctx.strokeStyle = 'rgba(220,240,255,0.22)'; ctx.lineWidth = 1.5; ctx.beginPath();
+    const R = Math.hypot(W, H) / 2;
+    for (let i = 0; i < 26; i++) {
+      const a = Math.random() * Math.PI * 2, r0 = R * rand(0.45, 0.7);
+      ctx.moveTo(CX + Math.cos(a) * r0, H / 2 + Math.sin(a) * r0); ctx.lineTo(CX + Math.cos(a) * (r0 + R * 0.25), H / 2 + Math.sin(a) * (r0 + R * 0.25));
+    }
+    ctx.stroke();
+  }
+  ctx.fillStyle = vignette; ctx.fillRect(0, 0, W, H);
+  if (G.flash > 0) { ctx.fillStyle = `rgba(255,40,60,${(G.flash * 0.45).toFixed(3)})`; ctx.fillRect(0, 0, W, H); }
+  drawHUD();
+}
+
+// ---------- 界面 ----------
+let fps = 60;
+function drawHUD() {
+  // 准星：机甲前方 60 处
+  if (G.state === 'play' && !P.dead) {
+    const dz = 60 - cam.z, x = CX + (P.x - cam.x) / dz * F, y = CY - (P.y - cam.y) / dz * F;
+    ctx.strokeStyle = 'rgba(140,240,255,0.8)'; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.arc(x, y, 10, 0, Math.PI * 2);
+    ctx.moveTo(x - 18, y); ctx.lineTo(x - 13, y); ctx.moveTo(x + 13, y); ctx.lineTo(x + 18, y);
+    ctx.moveTo(x, y - 18); ctx.lineTo(x, y - 13); ctx.moveTo(x, y + 13); ctx.lineTo(x, y + 18); ctx.stroke();
+  }
+  if (G.state === 'title') return;
+  const x0 = 18, y0 = 18;
+  ctx.fillStyle = 'rgba(10,8,30,0.55)'; ctx.fillRect(x0 - 8, y0 - 8, 250, 134);
+  ctx.strokeStyle = 'rgba(120,220,255,0.4)'; ctx.lineWidth = 1; ctx.strokeRect(x0 - 8, y0 - 8, 250, 134);
+  ctx.fillStyle = '#8fe8ff'; ctx.font = 'bold 13px system-ui,sans-serif'; ctx.textBaseline = 'top';
+  ctx.fillText('击落', x0, y0 + 100);
+  ctx.fillStyle = '#fff'; ctx.fillText(String(G.kills) + '　航程 ' + (G.dist / 1000).toFixed(2) + ' km', x0 + 40, y0 + 100);
+  ctx.fillStyle = '#8fe8ff'; ctx.font = 'bold 13px system-ui,sans-serif'; ctx.textBaseline = 'top';
+  ctx.fillText('分数', x0, y0);
+  ctx.fillStyle = '#fff'; ctx.font = 'bold 22px ui-monospace,Menlo,Consolas,monospace';
+  ctx.fillText(String(G.score | 0).padStart(7, '0'), x0 + 40, y0 - 4);
+  // 血量条
+  ctx.fillStyle = '#8fe8ff'; ctx.font = 'bold 13px system-ui,sans-serif'; ctx.fillText('血量', x0, y0 + 32);
+  const hp = G.hp / 100;
+  ctx.fillStyle = 'rgba(255,255,255,0.12)'; ctx.fillRect(x0 + 40, y0 + 33, 180, 12);
+  ctx.fillStyle = hp > 0.5 ? '#5cf0a0' : hp > 0.25 ? '#ffcc4d' : '#ff4d5e'; ctx.fillRect(x0 + 40, y0 + 33, 180 * hp, 12);
+  // 速度与推进能量
+  ctx.fillStyle = '#8fe8ff'; ctx.fillText('速度', x0, y0 + 56);
+  ctx.fillStyle = G.boosting ? '#ffcf6e' : '#fff'; ctx.font = 'bold 15px ui-monospace,Menlo,Consolas,monospace';
+  ctx.fillText(((G.speed * 12) | 0) + ' km/h' + (G.boosting ? '  冲刺' : ''), x0 + 40, y0 + 55);
+  ctx.fillStyle = '#8fe8ff'; ctx.font = 'bold 13px system-ui,sans-serif'; ctx.fillText('推进', x0, y0 + 78);
+  ctx.fillStyle = 'rgba(255,255,255,0.12)'; ctx.fillRect(x0 + 40, y0 + 81, 180, 7);
+  ctx.fillStyle = '#6fb8ff'; ctx.fillRect(x0 + 40, y0 + 81, 180 * G.energy / 100, 7);
+  // 右上：帧率、演示标记
+  ctx.textAlign = 'right'; ctx.font = '12px ui-monospace,Menlo,Consolas,monospace'; ctx.fillStyle = 'rgba(200,210,255,0.6)';
+  ctx.fillText(Math.round(fps) + ' FPS', W - 14, 14);
+  if (DEMO) { ctx.font = 'bold 14px system-ui,sans-serif'; ctx.fillStyle = '#ffcf6e'; ctx.fillText('自动演示', W - 14, 32); }
+  if (G.state === 'over' && DEMO) {
+    ctx.textAlign = 'center'; ctx.font = 'bold 28px system-ui,sans-serif'; ctx.fillStyle = '#fff';
+    ctx.fillText('机体失联 · 得分 ' + (G.score | 0), CX, H * 0.45);
+  }
+  ctx.textAlign = 'left';
+}
+
+// ---------- 主循环 ----------
+// 时间一律取 performance.now()（不用 rAF 的时间戳，两者起点不同，首帧可能得到负值）。
+// 两路驱动：正常浏览器靠 requestAnimationFrame；页面不出帧时（无头截图、后台标签）由定时器补上。
+// 两次驱动间隔再长，也按真实经过的时间分小步模拟（每步至多 1/30 秒），游戏不会“卡在开局”。
+let last = 0, lastTick = 0, frames = 0, fpsT = 0, errShown = false;
+function tick() {
+  const now = performance.now();
+  let el = (now - last) / 1000; last = lastTick = now;
+  el = clamp(el, 0, 1);                    // 一次至多补 1 秒
+  frames++; fpsT += el;
+  if (fpsT >= 0.5) { fps = frames / fpsT; frames = 0; fpsT = 0; }
+  try {
+    while (el > 1e-6) { const s = Math.min(el, 1 / 30); update(s); el -= s; }
+    render();
+  } catch (e) {                            // 出错时把错误写在画面上，方便截图定位
+    if (!errShown) { errShown = true; console.error(e); }
+    ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = 1;
+    ctx.fillStyle = '#ff5566'; ctx.font = 'bold 14px ui-monospace,Menlo,monospace'; ctx.textAlign = 'left';
+    ctx.fillText('脚本错误：' + (e && e.message), 18, H - 30);
+  }
+}
+function frame() { tick(); requestAnimationFrame(frame); }
+resetWorld();
+if (DEMO) startGame(); else showTitle();
+last = lastTick = performance.now();
+render();                                 // 先同步画一帧
+requestAnimationFrame(frame);
+setInterval(() => { if (performance.now() - lastTick > 40) tick(); }, 16);
+</script>
+</body>
+</html>
