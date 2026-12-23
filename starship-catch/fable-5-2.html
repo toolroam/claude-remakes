@@ -1,0 +1,981 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>星舰第 16 次飞行 · 两级回收示意动画</title>
+<style>
+:root{--amber:#ffb454;--cyan:#6fd3ff;--bg:#05070d;--panel:rgba(10,14,24,.78);--line:rgba(255,255,255,.14)}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:#e8edf5;display:flex;flex-direction:column;height:100vh;height:100dvh;overflow:hidden;
+  font:14px/1.4 -apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei","Noto Sans CJK SC",sans-serif;
+  -webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent}
+#stage{position:relative;flex:1;min-height:0;overflow:hidden}
+#cv{position:absolute;left:0;top:0;width:100%;height:100%;display:block}
+.hud{position:absolute;pointer-events:none}
+/* 左上角：任务时钟 */
+#clock{left:12px;top:10px;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:7px 12px;max-width:230px}
+#clock .t{font:700 26px/1.1 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-variant-numeric:tabular-nums;letter-spacing:.5px}
+#clock .r{font-size:12px;color:#9fb0c6;margin-top:3px}
+#clock .e{font-size:12px;color:#dfe7f2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#clock.ff .t,#clock.ff .r{color:var(--amber)}
+/* 顶部居中：事件横幅 / 快进提示 */
+#banner,#ff{left:50%;top:12px;transform:translateX(-50%);text-align:center;background:var(--panel);border:1px solid var(--line);
+  border-radius:12px;padding:8px 18px;width:max-content;max-width:min(92vw,470px);opacity:0}
+#banner .n{font-size:20px;font-weight:700}
+#banner .tm{font:600 14px ui-monospace,Menlo,Consolas,monospace;color:var(--amber)}
+#banner .d{font-size:13px;color:#b9c6d8}
+#ff{border-color:var(--amber);color:var(--amber);font-weight:700;font-size:16px}
+#ff small{display:block;font-weight:400;font-size:12px;color:#e9d6b0}
+#ff b{display:inline-block;animation:ffa .5s linear infinite}
+@keyframes ffa{0%{transform:translateX(-3px);opacity:.4}100%{transform:translateX(4px);opacity:1}}
+/* 右上角：事件清单（宽屏） */
+#list{right:12px;top:10px;width:236px;pointer-events:auto;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:8px 6px 6px}
+#list h3{margin:0 6px 2px;font-size:13px}
+#list p{margin:0 6px 4px;font-size:11px;color:#9fb0c6}
+#list button{display:flex;width:100%;gap:6px;align-items:baseline;background:none;border:0;color:#8c9bb0;font:inherit;font-size:12px;
+  padding:2px 6px;border-radius:6px;cursor:pointer;text-align:left}
+#list button:hover{background:rgba(255,255,255,.08)}
+#list button .k{width:14px;text-align:right;flex:none}
+#list button .nm{flex:1}
+#list button .tt{font:11px ui-monospace,Menlo,Consolas,monospace;flex:none}
+#list button.done{color:#cfd9e6}
+#list button.cur{color:#fff;background:rgba(111,211,255,.16);font-weight:700}
+/* 底部常驻说明 */
+#disc{left:50%;bottom:5px;transform:translateX(-50%);white-space:nowrap;font-size:12px;background:rgba(0,0,0,.6);padding:2px 12px;border-radius:999px;color:#f4e7c0}
+#replay{left:50%;bottom:36px;transform:translateX(-50%);pointer-events:auto;display:none;font:inherit;font-size:15px;font-weight:700;
+  padding:8px 22px;border-radius:999px;border:1px solid var(--cyan);background:rgba(10,30,50,.9);color:#fff;cursor:pointer}
+/* 控制区 */
+#panel{background:#0b0f18;border-top:1px solid var(--line);padding:6px 14px calc(8px + env(safe-area-inset-bottom))}
+#tl{position:relative;height:46px;touch-action:none;cursor:pointer;margin:0 9px}
+#tl .bar{position:absolute;left:0;right:0;top:21px;height:8px;border-radius:4px;background:#232a38}
+#tl .fill{position:absolute;left:0;top:21px;height:8px;border-radius:4px;background:linear-gradient(90deg,#3d7bd6,#6fd3ff);opacity:.85}
+#tl .zone{position:absolute;top:19px;height:12px;border-left:1px dashed var(--amber);border-right:1px dashed var(--amber);
+  background:repeating-linear-gradient(135deg,rgba(255,180,84,.5) 0 4px,rgba(255,180,84,.08) 4px 8px)}
+#tl .zl{position:absolute;top:32px;font-size:10px;color:var(--amber);transform:translateX(-50%);white-space:nowrap}
+#tl .thumb{position:absolute;top:14px;width:4px;height:22px;margin-left:-2px;background:#fff;border-radius:2px;box-shadow:0 0 6px rgba(255,255,255,.7)}
+.mk{position:absolute;top:0;width:18px;height:34px;margin-left:-9px;background:none;border:0;padding:0;color:#9fb0c6;font:10px/1 sans-serif;cursor:pointer}
+.mk i{position:absolute;left:4px;top:20px;width:10px;height:10px;border-radius:50%;background:#0b0f18;border:2px solid #9fb0c6}
+.mk span{position:absolute;left:0;right:0;top:5px;text-align:center}
+.mk.done i{border-color:var(--cyan);background:var(--cyan)}
+.mk.cur{color:#fff;font-weight:700}
+.mk.cur i{border-color:#fff;background:var(--amber)}
+.row{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px}
+.row button{font:inherit;font-size:13px;color:#e8edf5;background:#1a2130;border:1px solid var(--line);border-radius:8px;padding:5px 10px;cursor:pointer;min-height:30px}
+.row button:hover{background:#243047}
+.row button.on{background:#2c6fb8;border-color:#6fd3ff}
+#bPlay{min-width:74px;font-weight:700}
+.seg{display:flex;gap:2px;align-items:center}
+.seg span{font-size:12px;color:#9fb0c6;margin-right:4px}
+.seg button{border-radius:6px;padding:5px 8px}
+#note{flex:1;min-width:220px;text-align:right;font-size:11px;color:#9fb0c6}
+/* 窄屏 / 矮屏：收起事件清单，横幅下移 */
+@media (max-width:899px),(max-height:559px){
+  #list{display:none}
+  #banner,#ff{top:100px}
+  #clock{padding:6px 9px;max-width:190px}
+  #clock .t{font-size:20px}
+  #banner .n{font-size:17px}
+  .lbl{display:none}
+  #replay{bottom:128px}
+  #note{text-align:left;flex-basis:100%}
+  #panel{padding-left:8px;padding-right:8px}
+}
+</style>
+</head>
+<body>
+<div id="stage">
+  <canvas id="cv"></canvas>
+  <div id="clock" class="hud"><div class="t" id="cT">T+00:00:00</div><div class="e" id="cE"></div><div class="r" id="cR"></div></div>
+  <div id="banner" class="hud"><div class="tm" id="bT"></div><div class="n" id="bN"></div><div class="d" id="bD"></div></div>
+  <div id="ff" class="hud"><b>▶▶</b> 快进：约 21 小时在轨飞行<small>这一段时间被大幅压缩，只用几秒带过</small></div>
+  <div id="list" class="hud"><h3>飞行时间线</h3><p>SpaceX 飞前公布，均为约数 · 点击可跳转</p><div id="listItems"></div></div>
+  <button id="replay" class="hud">↺ 重播</button>
+  <div id="disc" class="hud">示意动画，不按比例，不是实拍画面</div>
+</div>
+<div id="panel">
+  <div id="tl" aria-label="时间轴">
+    <div class="bar"></div><div class="fill" id="tlFill"></div>
+    <div class="zone" id="tlZone"></div><div class="zl" id="tlZl">在轨约 21 小时（压缩）</div>
+    <div class="thumb" id="tlThumb"></div>
+  </div>
+  <div class="row">
+    <button id="bPrev" title="上一事件">«<span class="lbl"> 上一事件</span></button>
+    <button id="bPlay">❚❚ 暂停</button>
+    <button id="bNext" title="下一事件"><span class="lbl">下一事件 </span>»</button>
+    <button id="bRe">↺ 重播</button>
+    <div class="seg" id="speeds"><span>速度</span>
+      <button data-s="0.5">0.5×</button><button data-s="1" class="on">1×</button><button data-s="2">2×</button><button data-s="4">4×</button>
+    </div>
+    <div id="note">时间线：SpaceX 飞前公布，均为约数 · 时间轴按动画进度排布，斜纹段为压缩带过的在轨飞行</div>
+  </div>
+</div>
+
+<script>
+'use strict';
+/* ============================================================
+   星舰第 16 次飞行 · 两级回收示意动画（单文件，Canvas 2D）
+   结构：1 时间线数据  2 工具函数  3 运动轨迹  4 绘图基元
+         5 三种场景（发射场 / 太空近景 / 地球全景）
+         6 画布上的小面板  7 界面与时间轴  8 主循环
+   整个画面是「动画进度 a（0~60 秒）」的纯函数，所以可以任意拖动。
+   ============================================================ */
+
+/* ---------- 1. 时间线数据 ---------- */
+var DUR = 60;                       // 动画总长（秒，1 倍速）
+// T = 任务时间（秒），a = 动画进度（秒）
+var EVENTS = [
+  {T:0,     a:0,   name:'起飞',               full:'起飞（一级 33 台发动机）',     desc:'一级 33 台发动机全部点火，整箭离开发射台'},
+  {T:140,   a:7,   name:'热分离',             full:'热分离',                       desc:'二级 6 台发动机先点火，两级分开'},
+  {T:145,   a:9.5, name:'一级掉头返场点火',   full:'一级掉头返场点火',             desc:'一级掉过头来，点火飞回发射场'},
+  {T:364,   a:15,  name:'一级着陆点火',       full:'一级着陆点火',                 desc:'一级再次点火减速，对准塔架'},
+  {T:389,   a:20,  name:'一级被机械臂接住',   full:'一级被塔架的两根机械臂接住',   desc:'两根机械臂合拢，把一级夹住悬在半空'},
+  {T:488,   a:24,  name:'二级发动机关机',     full:'二级发动机关机',               desc:'二级进入轨道，开始无动力滑行'},
+  {T:2087,  a:28,  name:'开始释放星链卫星',   full:'开始释放 24 颗星链卫星',       desc:'卫星从舱口一颗一颗送出'},
+  {T:77727, a:40,  name:'二级离轨点火',       full:'二级离轨点火',                 desc:'二级掉头点火减速，离开轨道'},
+  {T:79801, a:45,  name:'二级再入大气层',     full:'二级再入大气层',               desc:'腹部隔热瓦迎着气流，机身被等离子体包裹'},
+  {T:81112, a:52,  name:'二级着陆翻转',       full:'二级着陆翻转',                 desc:'由平趴下落翻成竖直，发动机点火'},
+  {T:81129, a:58,  name:'二级被机械臂接住',   full:'二级被塔架的机械臂接住',       desc:'机械臂合拢夹住二级，飞行结束'}
+];
+// 动画进度 → 任务时间 的分段线性映射；33~40 秒那一段压缩了约 21 小时
+var MAP = [[0,0],[7,140],[9.5,145],[15,364],[20,389],[24,488],[28,2087],[33,2700],
+           [40,77727],[41.5,77790],[45,79801],[52,81112],[58,81129],[60,81135]];
+var FF0 = 33, FF1 = 40;             // 压缩段在动画进度上的起止
+var CUTS = [21, 33.2, 39.7, 49.5];  // 场景切换点（黑场过渡）
+
+/* ---------- 2. 工具函数 ---------- */
+function clamp(v,a,b){return v<a?a:(v>b?b:v);}
+function lerp(a,b,t){return a+(b-a)*t;}
+function smooth(t){t=clamp(t,0,1);return t*t*(3-2*t);}
+function ramp(a,a0,a1){return clamp((a-a0)/(a1-a0),0,1);}
+function hash(n){var s=Math.sin(n*127.1+311.7)*43758.5453;return s-Math.floor(s);}
+function mix(c0,c1,t){return 'rgb('+Math.round(lerp(c0[0],c1[0],t))+','+Math.round(lerp(c0[1],c1[1],t))+','+Math.round(lerp(c0[2],c1[2],t))+')';}
+var D2R = Math.PI/180;
+
+function timeAt(a){
+  a=clamp(a,0,DUR);
+  for(var i=0;i<MAP.length-1;i++){
+    if(a<=MAP[i+1][0]) return lerp(MAP[i][1],MAP[i+1][1],(a-MAP[i][0])/(MAP[i+1][0]-MAP[i][0]));
+  }
+  return MAP[MAP.length-1][1];
+}
+function rateAt(a){                 // 当前这一段把真实时间压缩了多少倍
+  a=clamp(a,0,DUR-1e-6);
+  for(var i=0;i<MAP.length-1;i++){
+    if(a<MAP[i+1][0]) return (MAP[i+1][1]-MAP[i][1])/(MAP[i+1][0]-MAP[i][0]);
+  }
+  return 1;
+}
+function fmtT(T){
+  T=Math.floor(T+1e-6);
+  var h=Math.floor(T/3600),m=Math.floor(T%3600/60),s=T%60;
+  return 'T+'+(h<10?'0':'')+h+':'+(m<10?'0':'')+m+':'+(s<10?'0':'')+s;
+}
+// 单调三次插值（PCHIP）：关键帧之间平滑、不过冲。keys = [[t, v1, v2, ...], ...]
+function makeTrack(keys){
+  var n=keys.length, dim=keys[0].length-1, m=[], i, d;
+  for(i=0;i<n;i++) m.push(new Array(dim));
+  for(d=1;d<=dim;d++){
+    var s=[];
+    for(i=0;i<n-1;i++) s.push((keys[i+1][d]-keys[i][d])/(keys[i+1][0]-keys[i][0]));
+    for(i=0;i<n;i++){
+      var t;
+      if(i===0) t=s[0];
+      else if(i===n-1) t=s[n-2];
+      else if(s[i-1]*s[i]<=0) t=0;
+      else{
+        var h0=keys[i][0]-keys[i-1][0], h1=keys[i+1][0]-keys[i][0], w1=2*h1+h0, w2=h1+2*h0;
+        t=(w1+w2)/(w1/s[i-1]+w2/s[i]);
+      }
+      m[i][d-1]=t;
+    }
+  }
+  return function(t){
+    t=clamp(t,keys[0][0],keys[n-1][0]);
+    var i=0; while(i<n-2 && t>keys[i+1][0]) i++;
+    var h=keys[i+1][0]-keys[i][0], u=(t-keys[i][0])/h, u2=u*u, u3=u2*u;
+    var a00=2*u3-3*u2+1, a10=u3-2*u2+u, a01=-2*u3+3*u2, a11=u3-u2, out=[];
+    for(var d=0;d<dim;d++) out.push(a00*keys[i][d+1]+a10*h*m[i][d]+a01*keys[i+1][d+1]+a11*h*m[i+1][d]);
+    return out;
+  };
+}
+function kf(keys){var f=makeTrack(keys);return function(t){return f(t)[0];};}
+
+/* ---------- 3. 运动轨迹（单位是「示意米」，轨迹被大幅压扁，不按比例） ----------
+   坐标：发射台中心 x=0，地面 y=0，向右是海；ang 为箭体偏离竖直的角度（度，向右为正）。
+   一级以底部为基准点，一级长 70、二级长 50、直径 9。                                  */
+var B_LEN=70, S_LEN=50;
+var boosterTrack = makeTrack([
+  [-1,   0,   20,   0],
+  [0,    0,   20,   0],     // 起飞
+  [2,    0,   85,   0],
+  [4,    55,  430,  14],
+  [7,    700, 1500, 55],    // 热分离
+  [8.3,  930, 1790, 5],     // 掉头中
+  [9.5,  1060,1930,-72],    // 返场点火
+  [10.3, 1085,2010,-76],
+  [11.5, 1000,2080,-78],    // 返场点火结束，开始往回飘
+  [13,   620, 1700, 10],    // 发动机朝下下落
+  [15,   70,  620,  8],     // 着陆点火
+  [17.2, 14,  250,  3],
+  [19.1, 0,   80,   0],
+  [20,   0,   50,   0],     // 被接住
+  [20.8, 0,   50,   0],
+  [22,   0,   20,   0],     // 机械臂把一级放回发射台
+  [23,   0,   20,   0]
+]);
+function boosterAt(a){var v=boosterTrack(a);return {x:v[0],y:v[1],ang:v[2]*D2R};}
+var sep0=(function(){var b=boosterAt(7);return [b.x+B_LEN*Math.sin(b.ang), b.y+B_LEN*Math.cos(b.ang)];})();
+var shipUpTrack = makeTrack([       // 二级上升段（基准点：底部）
+  [7,    sep0[0], sep0[1], 55],
+  [8.3,  1080, 1960, 60],
+  [9.5,  1420, 2330, 66],
+  [13,   2700, 3200, 78],
+  [21.5, 6500, 4200, 88]
+]);
+var shipDownTrack = makeTrack([     // 二级返回段（基准点：箭体中心）
+  [48,   -720, 1400, 90],
+  [49,   -560, 1150, 90],
+  [52,   -70,  430,  90],   // 平趴下落 → 翻转
+  [53.3, -14,  330,  8],
+  [54,   -4,   282,  -7],
+  [55,   0,    222,  0],
+  [57.2, 0,    133,  0],
+  [58,   0,    126,  0],    // 被接住
+  [61,   0,    126,  0]
+]);
+function shipLocalAt(a){
+  var v;
+  if(a<=7){var b=boosterAt(a);return {x:b.x+B_LEN*Math.sin(b.ang), y:b.y+B_LEN*Math.cos(b.ang), ang:b.ang};}
+  if(a<30){v=shipUpTrack(a);return {x:v[0],y:v[1],ang:v[2]*D2R};}
+  v=shipDownTrack(a);
+  var g=v[2]*D2R;
+  return {x:v[0]-S_LEN/2*Math.sin(g), y:v[1]-S_LEN/2*Math.cos(g), ang:g};
+}
+// 机械臂：高度、张开程度（0=夹紧，1=张开 30°，2=发射时甩开 60°）
+var armYAt   = kf([[0,128],[13,128],[16,115],[20.8,115],[22,85],[23,85],[26,135],[61,135]]);
+var armOpenAt= kf([[0,2],[12,2],[15,1],[19.2,1],[20,0],[22.2,0],[23,1],[57.2,1],[58,0],[61,0]]);
+// 各时刻点着的发动机数量（示意）
+function boosterEng(a){
+  if(a<0) return 0; if(a<6.8) return 33; if(a<9.5) return 3; if(a<11.6) return 13;
+  if(a<15) return 0; if(a<17.2) return 13; if(a<20) return 3; return 0;
+}
+function shipEng(a){
+  if(a<6.9) return 0; if(a<24) return 6; if(a<40) return 0; if(a<41.5) return 1;
+  if(a<52) return 0; if(a<55) return 3; if(a<58) return 2; return 0;
+}
+// 太空近景里的参数
+var spHorizon = kf([[21,.52],[24,.30],[41.6,.30],[45,.42],[47.5,.60],[49.5,.80]]);  // 地球占画面高度的比例
+var spRadius  = kf([[21,5],[24,2.4],[41.6,2.4],[49.5,6]]);                           // 地球圆弧半径（越大越贴近地面）
+var spAng     = kf([[21,80],[23,90],[39.2,90],[39.7,-90],[41.5,-90],[44,30],[49.5,34]]);
+// 地球全景：让二级绕若干整圈后正好回到随地球自转的发射场上空
+var T_END=81129, DAY=86164;
+var ORBIT_P = T_END/(14+T_END/DAY);   // 约 90 分钟一圈
+// 小地图用的轨迹采样
+var PATH_B=[],PATH_S=[],PATH_D=[];
+(function(){
+  var a,p;
+  for(a=0;a<=20.001;a+=0.2){p=boosterAt(a);PATH_B.push([a,p.x+35*Math.sin(p.ang),p.y+35*Math.cos(p.ang)]);}
+  for(a=0;a<=21.5;a+=0.25){p=shipLocalAt(a);PATH_S.push([a,p.x,p.y]);}
+  for(a=49;a<=58.001;a+=0.2){p=shipLocalAt(a);PATH_D.push([a,p.x+25*Math.sin(p.ang),p.y+25*Math.cos(p.ang)]);}
+})();
+
+/* ---------- 4. 画布与绘图基元 ---------- */
+var cv=document.getElementById('cv'), ctx=cv.getContext('2d');
+var stage=document.getElementById('stage');
+var W=1280,H=600,dpr=1,isWide=true;
+var mqNarrow=window.matchMedia?window.matchMedia('(max-width:899px),(max-height:559px)'):null;
+var FONT='-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif';
+var C_B='#ffb454', C_S='#6fd3ff';   // 一级 / 二级 的标识色
+var dirty=true;
+
+function resize(){
+  W=Math.max(200,stage.clientWidth); H=Math.max(160,stage.clientHeight);
+  dpr=Math.min(window.devicePixelRatio||1,2);
+  cv.width=Math.round(W*dpr); cv.height=Math.round(H*dpr);
+  isWide=mqNarrow?!mqNarrow.matches:(W>=900);
+  dirty=true;
+}
+// 柔边圆点贴图：烟、云都用它，比每帧建渐变快
+function makeSprite(r,g,b){
+  var c=document.createElement('canvas'); c.width=c.height=64;
+  var x=c.getContext('2d'), gr=x.createRadialGradient(32,32,0,32,32,32);
+  gr.addColorStop(0,'rgba('+r+','+g+','+b+',1)');
+  gr.addColorStop(.55,'rgba('+r+','+g+','+b+',.5)');
+  gr.addColorStop(1,'rgba('+r+','+g+','+b+',0)');
+  x.fillStyle=gr; x.fillRect(0,0,64,64);
+  return c;
+}
+var SP_SMOKE=makeSprite(232,232,236), SP_DUST=makeSprite(214,196,170), SP_CLOUD=makeSprite(255,255,255);
+function puff(sp,x,y,r,al){
+  if(al<=0.01) return;
+  ctx.globalAlpha=al>1?1:al; ctx.drawImage(sp,x-r,y-r,2*r,2*r);
+}
+var STARS=[];(function(){for(var i=0;i<150;i++)STARS.push({x:hash(i),y:hash(i+500),s:hash(i+900)<.85?1:1.8,b:.35+.65*hash(i+1300)});})();
+function drawStars(alpha,shift){
+  if(alpha<=0.01) return;
+  ctx.fillStyle='#fff';
+  for(var i=0;i<STARS.length;i++){
+    var st=STARS[i], x=(((st.x-shift)%1)+1)%1*W;
+    ctx.globalAlpha=alpha*st.b; ctx.fillRect(x,st.y*H,st.s,st.s);
+  }
+  ctx.globalAlpha=1;
+}
+var CLOUDS=[];(function(){for(var i=0;i<22;i++)CLOUDS.push({x:-1100+hash(i+40)*3000,y:260+hash(i+80)*900,w:70+hash(i+120)*120});})();
+
+var flick=0;  // 火焰闪烁用的时间（跟动画进度走，暂停时画面静止）
+// 尾焰：在局部坐标原点向 -y 方向喷。vac=true 时画成高空/真空里散开的淡蓝色羽流
+function flame(w,len,vac,seed){
+  var f=0.86+0.1*Math.sin(flick*53+seed)+0.06*Math.sin(flick*97+seed*2.3), L=len*f, g;
+  if(vac){
+    g=ctx.createLinearGradient(0,0,0,-L);
+    g.addColorStop(0,'rgba(245,250,255,.95)'); g.addColorStop(.18,'rgba(190,215,255,.6)');
+    g.addColorStop(.6,'rgba(150,160,255,.25)'); g.addColorStop(1,'rgba(130,120,255,0)');
+    ctx.fillStyle=g; ctx.beginPath(); ctx.moveTo(-w/2,0);
+    ctx.bezierCurveTo(-w*1.5,-L*.3,-w*1.3,-L*.8,0,-L); ctx.bezierCurveTo(w*1.3,-L*.8,w*1.5,-L*.3,w/2,0);
+    ctx.closePath(); ctx.fill();
+    w*=.7; L*=.45;
+  }
+  g=ctx.createLinearGradient(0,0,0,-L);
+  g.addColorStop(0,'rgba(255,252,240,.98)'); g.addColorStop(.25,'rgba(255,220,130,.92)');
+  g.addColorStop(.6,'rgba(255,135,55,.6)'); g.addColorStop(1,'rgba(215,80,150,0)');
+  ctx.fillStyle=g; ctx.beginPath(); ctx.moveTo(-w/2,0);
+  ctx.bezierCurveTo(-w*.8,-L*.35,-w*.25,-L*.8,0,-L); ctx.bezierCurveTo(w*.25,-L*.8,w*.8,-L*.35,w/2,0);
+  ctx.closePath(); ctx.fill();
+  // 白热内芯
+  g=ctx.createLinearGradient(0,0,0,-L*.5);
+  g.addColorStop(0,'rgba(255,255,255,.95)'); g.addColorStop(1,'rgba(255,255,255,0)');
+  ctx.fillStyle=g; ctx.beginPath(); ctx.moveTo(-w*.3,0); ctx.quadraticCurveTo(0,-L*.9,w*.3,0); ctx.closePath(); ctx.fill();
+}
+function steel(){
+  var g=ctx.createLinearGradient(-4.5,0,4.5,0);
+  g.addColorStop(0,'#7f868e'); g.addColorStop(.3,'#eceff2'); g.addColorStop(.62,'#b4bbc2'); g.addColorStop(1,'#666d75');
+  return g;
+}
+// 一级（局部坐标：底部在原点，朝 +y）
+function drawBooster(){
+  ctx.fillStyle=steel(); ctx.fillRect(-4.5,0,9,67);
+  ctx.fillStyle='#33383f'; ctx.fillRect(-4.5,0,9,4); ctx.fillRect(-3.6,-1.4,7.2,1.4);   // 发动机段
+  ctx.fillStyle='#7b838b'; ctx.fillRect(-5.3,4,.9,17); ctx.fillRect(4.4,4,.9,17);        // 侧边整流条
+  ctx.strokeStyle='rgba(60,66,74,.45)'; ctx.lineWidth=.3; ctx.beginPath();
+  for(var y=20;y<64;y+=14){ctx.moveTo(-4.5,y);ctx.lineTo(4.5,y);} ctx.stroke();
+  ctx.fillStyle='#4d545c'; ctx.fillRect(-8.6,60.5,4.1,3.2); ctx.fillRect(4.5,60.5,4.1,3.2); // 栅格舵
+  ctx.strokeStyle='#22262b'; ctx.lineWidth=.25; ctx.beginPath();
+  for(var i=1;i<4;i++){ctx.moveTo(-8.6+i,60.5);ctx.lineTo(-8.6+i,63.7);ctx.moveTo(4.5+i,60.5);ctx.lineTo(4.5+i,63.7);} ctx.stroke();
+  ctx.fillStyle='#2a2e34'; ctx.fillRect(-5.5,64.4,1,1.3); ctx.fillRect(4.5,64.4,1,1.3);  // 承力销（搭在机械臂上）
+  ctx.fillStyle='#40464e'; ctx.fillRect(-4.5,67,9,3);                                     // 热分离环
+  ctx.fillStyle='#15171b'; for(var k=-3.6;k<4;k+=1.5) ctx.fillRect(k,67.6,.8,1.8);
+}
+// 二级（局部坐标：底部在原点，朝 +y；+x 一侧是贴隔热瓦的腹部）
+function shipPath(){
+  ctx.beginPath(); ctx.moveTo(-4.5,0); ctx.lineTo(-4.5,34); ctx.quadraticCurveTo(-4.5,44,0,50);
+  ctx.quadraticCurveTo(4.5,44,4.5,34); ctx.lineTo(4.5,0); ctx.closePath();
+}
+function drawShip(slot){
+  // 襟翼（背风侧银色，腹部侧黑色）
+  ctx.fillStyle='#8a9199'; ctx.beginPath();
+  ctx.moveTo(-4.5,2);ctx.lineTo(-8.2,2);ctx.lineTo(-8.2,10);ctx.lineTo(-4.5,15);
+  ctx.moveTo(-4.4,33);ctx.lineTo(-7,34);ctx.lineTo(-7,39);ctx.lineTo(-4,42.5); ctx.fill();
+  ctx.fillStyle='#1b1d21'; ctx.beginPath();
+  ctx.moveTo(4.5,2);ctx.lineTo(8.2,2);ctx.lineTo(8.2,10);ctx.lineTo(4.5,15);
+  ctx.moveTo(4.4,33);ctx.lineTo(7,34);ctx.lineTo(7,39);ctx.lineTo(4,42.5); ctx.fill();
+  ctx.fillStyle='#33383f'; ctx.fillRect(-3.6,-1.4,7.2,1.4);
+  shipPath(); ctx.fillStyle=steel(); ctx.fill();
+  ctx.save(); shipPath(); ctx.clip();
+  ctx.fillStyle='#16181c'; ctx.fillRect(0.6,-1,5,52);                                     // 隔热瓦
+  ctx.fillStyle='rgba(255,255,255,.07)'; ctx.fillRect(0.6,-1,.5,52);
+  ctx.restore();
+  ctx.fillStyle='#2a2e34'; ctx.fillRect(-5.4,33.4,.9,1.2); ctx.fillRect(4.5,33.4,.9,1.2); // 承力销
+  if(slot){ctx.fillStyle='#0b0c0f'; ctx.fillRect(-4.7,26.5,.9,5);}                         // 卫星舱口
+}
+// 发射塔（塔身在火箭左侧）
+function drawTower(){
+  ctx.fillStyle='#262b33'; ctx.fillRect(-32,0,12,160);
+  ctx.strokeStyle='#4d5663'; ctx.lineWidth=.6; ctx.beginPath();
+  for(var y=0;y<156;y+=12){
+    var y2=Math.min(y+12,160);
+    ctx.moveTo(-32,y);ctx.lineTo(-20,y2);ctx.moveTo(-20,y);ctx.lineTo(-32,y2);ctx.moveTo(-32,y);ctx.lineTo(-20,y);
+  }
+  ctx.stroke();
+  ctx.strokeStyle='#5a6471'; ctx.lineWidth=.9; ctx.strokeRect(-32,0,12,160);
+  ctx.fillStyle='#343b46'; ctx.fillRect(-33.5,160,15,4);
+  ctx.strokeStyle='#5a6471'; ctx.lineWidth=.7; ctx.beginPath(); ctx.moveTo(-26,164); ctx.lineTo(-26,178); ctx.stroke();
+}
+function drawMount(){               // 发射台
+  ctx.fillStyle='#2b3038';
+  ctx.fillRect(-11,0,2.4,17); ctx.fillRect(8.6,0,2.4,17); ctx.fillRect(-1,0,2,17);
+  ctx.fillStyle='#3a414c'; ctx.fillRect(-12.5,16,25,4);
+  ctx.fillStyle='#20242a'; ctx.fillRect(-20,13,8,2);
+}
+// 机械臂：两根臂在纵深方向一前一后（z=±），用斜投影画出来，
+// 张开时在画面上呈上下分开的「剪刀口」，合拢时并到一起夹住箭体
+function armPts(sign,ay,open){
+  var th=open*Math.PI/6, hz=sign*5.2, tx=-20+38*Math.cos(th), tz=sign*(5.2+38*Math.sin(th));
+  return [-20-0.25*hz, ay-0.5*hz, tx-0.25*tz, ay-0.5*tz];
+}
+function drawArm(sign,ay,open){
+  var p=armPts(sign,ay,open);
+  ctx.lineCap='round';
+  ctx.strokeStyle=sign<0?'#4f5762':'#737d8b'; ctx.lineWidth=3.4;
+  ctx.beginPath(); ctx.moveTo(p[0],p[1]); ctx.lineTo(p[2],p[3]); ctx.stroke();
+  ctx.strokeStyle=sign<0?'#7c8693':'#c3cbd6'; ctx.lineWidth=.8;
+  ctx.beginPath(); ctx.moveTo(p[0],p[1]+1.2); ctx.lineTo(p[2],p[3]+1.2); ctx.stroke();
+  ctx.lineCap='butt';
+  ctx.fillStyle='#f2c14e'; ctx.beginPath(); ctx.arc(p[2],p[3],1.3,0,6.283); ctx.fill();   // 臂端标记
+}
+function drawCarriage(ay){ctx.fillStyle='#3c434e'; ctx.fillRect(-22.5,ay-8,5,16);}
+
+/* ---------- 5a. 场景一 / 三：发射场（起飞、一级返回、二级返回） ---------- */
+var CAM=[  // [动画进度, 镜头对准谁, 画面高度对应多少示意米]
+  [0,'pad',230],[1.5,'pad',235],[3.6,'stack',330],[6,'stack',300],[7.1,'sep',330],[8.6,'sep',620],
+  [9.6,'booster',430],[14,'booster',430],[15,'booster',400],[17.4,'pad3',440],[19,'pad',250],[21.2,'pad',235],
+  [48.9,'ship',460],[52,'ship',400],[54.5,'ship',360],[56.2,'pad2',300],[58,'pad',255],[60.5,'pad',255]
+];
+function focusPt(name,b,s){
+  var bc=[b.x+35*Math.sin(b.ang), b.y+35*Math.cos(b.ang)], sc=[s.x+25*Math.sin(s.ang), s.y+25*Math.cos(s.ang)];
+  switch(name){
+    case 'stack':  return [b.x+60*Math.sin(b.ang), b.y+60*Math.cos(b.ang)];
+    case 'booster':return bc;
+    case 'ship':   return sc;
+    case 'sep':    return [(bc[0]+sc[0])/2,(bc[1]+sc[1])/2];
+    case 'pad2':   return [-8,122];
+    case 'pad3':   return [-4,150];
+    default:       return [-8,92];
+  }
+}
+function cameraAt(a,b,s){
+  a=clamp(a,CAM[0][0],CAM[CAM.length-1][0]);
+  var i=0; while(i<CAM.length-2 && a>CAM[i+1][0]) i++;
+  var u=smooth((a-CAM[i][0])/(CAM[i+1][0]-CAM[i][0]));
+  var p0=focusPt(CAM[i][1],b,s), p1=focusPt(CAM[i+1][1],b,s), span=lerp(CAM[i][2],CAM[i+1][2],u);
+  return {x:lerp(p0[0],p1[0],u), y:lerp(p0[1],p1[1],u), s:Math.min(H/span, W/(span*0.6))};
+}
+// 无状态的烟迹：往回看 life 秒内每个时刻喷出的一团烟，现在飘到了哪
+function drawTrail(a,stateFn,engFn,from,to){
+  var life=3, dt=0.045, k0=Math.ceil((a-life)/dt), k1=Math.floor(a/dt);
+  for(var k=k0;k<=k1;k++){
+    var e=k*dt; if(e<from||e>to) continue;
+    var n=engFn(e); if(!n) continue;
+    var st=stateFn(e); if(st.y>1300) continue;
+    var age=a-e, dens=(1-st.y/1300)*Math.min(1,n/13+.45);
+    var push=55*(1-Math.exp(-1.6*age)), j=(hash(k)-.5)*(8+22*age);
+    var ca=Math.cos(st.ang), sa=Math.sin(st.ang);
+    puff(SP_SMOKE, st.x-sa*push+ca*j, st.y-ca*push-sa*j+age*6, 6+14*age, .34*(1-age/life)*dens);
+  }
+  ctx.globalAlpha=1;
+}
+// 贴地翻滚的烟尘（起飞、着陆）
+function drawGroundSmoke(a,from,to,strength,sp){
+  var life=7, dt=0.05, k0=Math.ceil(Math.max(from,a-life)/dt), k1=Math.floor(Math.min(to,a)/dt);
+  for(var k=k0;k<=k1;k++){
+    var age=a-k*dt, h1=hash(k+7), h2=hash(k+77), side=(k%2)?1:-1;
+    var reach=(50+110*h1)*(1-Math.exp(-age*.8))*strength;
+    puff(sp, side*(6+reach), 5+(8+22*h2)*age*.4, (8+9*Math.pow(age,.8)*(1+h1))*(.6+.4*strength),
+         .5*strength*(1-age/life)*Math.min(1,age*5));
+  }
+  ctx.globalAlpha=1;
+}
+var SKY_T0=[52,112,190], SKY_T1=[2,4,10], SKY_B0=[178,212,240], SKY_B1=[10,20,46];
+function drawLocal(a){
+  var b=boosterAt(a), s=shipLocalAt(a), showShip=(a<21.6||a>=48.5);
+  var cam=cameraAt(a,b,s), be=boosterEng(a), se=shipEng(a);
+  var ay=armYAt(a), ao=armOpenAt(a);
+  // 天空：镜头越高越暗，星星浮现
+  var t=clamp(cam.y/2200,0,1), g=ctx.createLinearGradient(0,0,0,H);
+  g.addColorStop(0,mix(SKY_T0,SKY_T1,t)); g.addColorStop(1,mix(SKY_B0,SKY_B1,t));
+  ctx.fillStyle=g; ctx.fillRect(0,0,W,H);
+  drawStars(clamp((t-.45)*2,0,1),0);
+
+  ctx.save();
+  ctx.translate(W/2,H/2); ctx.scale(cam.s,-cam.s); ctx.translate(-cam.x,-cam.y);
+  var hw=W/2/cam.s, hh=H/2/cam.s, i;
+  // 云
+  for(i=0;i<CLOUDS.length;i++){
+    var c=CLOUDS[i];
+    if(c.y<cam.y-hh-80||c.y>cam.y+hh+80||c.x<cam.x-hw-200||c.x>cam.x+hw+200) continue;
+    puff(SP_CLOUD,c.x,c.y,c.w*.5,.5); puff(SP_CLOUD,c.x+c.w*.45,c.y-6,c.w*.38,.45); puff(SP_CLOUD,c.x-c.w*.45,c.y-8,c.w*.34,.45);
+  }
+  ctx.globalAlpha=1;
+  // 地面、海、几个储罐
+  if(cam.y-hh<6){
+    ctx.fillStyle='#5f5c4b'; ctx.fillRect(cam.x-hw-10,-700,2*hw+20,700);
+    ctx.fillStyle='#2b5878'; ctx.fillRect(170,-700,Math.max(0,cam.x+hw+10-170),698);
+    ctx.fillStyle='#86877f'; ctx.fillRect(-70,-2.5,150,2.5);
+    for(i=0;i<5;i++){
+      ctx.fillStyle='#d5dae0'; ctx.fillRect(-150+i*13,0,8.5,24);
+      ctx.beginPath(); ctx.arc(-145.75+i*13,24,4.25,0,Math.PI); ctx.fill();
+    }
+    ctx.fillStyle='#8a8f97'; ctx.fillRect(-225,0,48,13);
+  }
+  drawTower(); drawCarriage(ay);
+  drawArm(-1,ay,ao);                // 远侧的那根臂，在箭体后面
+  // 烟迹
+  drawTrail(a,boosterAt,boosterEng,0,20);
+  if(a>=48.5) drawTrail(a,shipLocalAt,shipEng,52,58);
+  drawMount();
+  // 二级
+  if(showShip){
+    ctx.save(); ctx.translate(s.x,s.y); ctx.rotate(-s.ang);
+    if(se>0&&a>=6.9){
+      if(a<30) flame(8*(1+ramp(s.y,1500,3500)*.6),78*ramp(a,6.9,7.15),true,3);
+      else flame(se===3?3.6:2.8, se===3?38:30, false, 3);
+    }
+    drawShip(false); ctx.restore();
+  }
+  // 一级
+  ctx.save(); ctx.translate(b.x,b.y); ctx.rotate(-b.ang);
+  if(be>0){
+    var wide=1+clamp(b.y/1500,0,1.3)*.7;
+    if(be===33) flame(8.6*wide,100*clamp(a/.5+.25,0,1),false,1);
+    else if(be===13) flame(6.2*wide,62,false,1);
+    else flame(3.3*wide,36,false,1);
+  }
+  if(a>6.88&&a<7.6){               // 热分离：二级的火从分离环两侧窜出来
+    var hs=ramp(a,6.88,7.05)*(1-ramp(a,7.25,7.6));
+    ctx.save(); ctx.translate(4.5,68.5); ctx.rotate(Math.PI/2); flame(3.4,30*hs,false,5); ctx.restore();
+    ctx.save(); ctx.translate(-4.5,68.5); ctx.rotate(-Math.PI/2); flame(3.4,30*hs,false,6); ctx.restore();
+  }
+  drawBooster(); ctx.restore();
+  drawArm(1,ay,ao);                 // 近侧的那根臂，在箭体前面
+  // 地面烟尘
+  if(a<11) drawGroundSmoke(a,-0.2,3.3,1,SP_SMOKE);
+  if(a>17.6&&a<28) drawGroundSmoke(a,17.8,19.9,.5,SP_DUST);
+  if(a>56) drawGroundSmoke(a,56.4,57.9,.22,SP_DUST);
+  ctx.restore();
+
+  // —— 以下在屏幕坐标里画文字标注 ——
+  function w2s(x,y){return [W/2+(x-cam.x)*cam.s, H/2-(y-cam.y)*cam.s];}
+  var bc=w2s(b.x+38*Math.sin(b.ang), b.y+38*Math.cos(b.ang));
+  var off=6*cam.s+10;
+  drawTag(bc[0]+off*Math.abs(Math.cos(b.ang))+ (Math.abs(Math.sin(b.ang))*8), bc[1],
+          a<20?'一级 · 助推器':(a<22?'一级 · 已被接住':'一级 · 已放回发射台'), C_B);
+  if(showShip){
+    var sc=w2s(s.x+28*Math.sin(s.ang), s.y+28*Math.cos(s.ang));
+    var inView=sc[0]>-20&&sc[0]<W+20&&sc[1]>-20&&sc[1]<H+20;
+    if(inView) drawTag(sc[0]+off*Math.abs(Math.cos(s.ang))+(Math.abs(Math.sin(s.ang))*8), sc[1]-(a>=48.5?0:14), a>=58?'二级 · 已被接住':'二级 · 飞船', C_S);
+    else if(a>7&&a<21.6) drawEdgeArrow(sc[0],sc[1],'二级继续加速，飞向轨道',C_S);
+  }
+  // 掉头 / 翻转 的弧形箭头
+  if(a>7.5&&a<9.5){
+    var p1=w2s(b.x+35*Math.sin(b.ang), b.y+35*Math.cos(b.ang));
+    drawTurnArrow(p1[0],p1[1],46*cam.s,'一级掉头',C_B,ramp(a,7.5,7.8)*(1-ramp(a,9.2,9.5)));
+  }
+  if(a>52&&a<54.4){
+    var p2=w2s(s.x+25*Math.sin(s.ang), s.y+25*Math.cos(s.ang));
+    drawTurnArrow(p2[0],p2[1],36*cam.s,'二级翻转',C_S,ramp(a,52,52.3)*(1-ramp(a,54,54.4)));
+  }
+}
+function drawTag(x,y,text,color){
+  ctx.font='600 12px '+FONT;
+  var w=ctx.measureText(text).width+12;
+  x=Math.min(x,W-w-24);
+  ctx.strokeStyle=color; ctx.lineWidth=1.2; ctx.beginPath(); ctx.moveTo(x,y); ctx.lineTo(x+14,y-10); ctx.stroke();
+  ctx.fillStyle='rgba(6,10,18,.72)'; ctx.fillRect(x+14,y-21,w,20);
+  ctx.fillStyle=color; ctx.fillRect(x+14,y-21,2.5,20);
+  ctx.textAlign='left'; ctx.textBaseline='middle'; ctx.fillText(text,x+22,y-10.5);
+}
+function drawEdgeArrow(tx,ty,text,color){   // 目标飞出画面时，在边缘指个方向
+  var mR=isWide?270:28, x=clamp(tx,30,W-mR), y=clamp(ty,isWide?100:190,H-140);
+  var ang=Math.atan2(ty-y,tx-x);
+  ctx.save(); ctx.translate(x,y); ctx.rotate(ang);
+  ctx.fillStyle=color; ctx.beginPath(); ctx.moveTo(12,0); ctx.lineTo(-6,-8); ctx.lineTo(-2,0); ctx.lineTo(-6,8); ctx.closePath(); ctx.fill();
+  ctx.restore();
+  ctx.font='600 12px '+FONT; ctx.textAlign='right'; ctx.textBaseline='middle';
+  var w=ctx.measureText(text).width;
+  ctx.fillStyle='rgba(6,10,18,.72)'; ctx.fillRect(x-w-26,y-10,w+12,20);
+  ctx.fillStyle=color; ctx.fillText(text,x-20,y);
+}
+function drawTurnArrow(x,y,r,text,color,al){
+  if(al<=0.01) return;
+  r=Math.max(r,34);
+  ctx.save(); ctx.globalAlpha=al; ctx.strokeStyle=color; ctx.fillStyle=color; ctx.lineWidth=2.5;
+  var a0=-0.35, a1=-2.5;            // 逆时针（屏幕上向左倒）
+  ctx.beginPath(); ctx.arc(x,y,r,a0,a1,true); ctx.stroke();
+  var ex=x+r*Math.cos(a1), ey=y+r*Math.sin(a1);
+  ctx.translate(ex,ey); ctx.rotate(a1-Math.PI/2);
+  ctx.beginPath(); ctx.moveTo(9,0); ctx.lineTo(-3,-6); ctx.lineTo(-3,6); ctx.closePath(); ctx.fill();
+  ctx.restore();
+  ctx.save(); ctx.globalAlpha=al; ctx.font='700 13px '+FONT; ctx.textAlign='center'; ctx.textBaseline='bottom';
+  ctx.fillStyle=color; ctx.fillText(text,x,y-r-6); ctx.restore();
+}
+
+/* ---------- 5b. 场景二：太空近景（入轨、放卫星、离轨点火、再入） ---------- */
+function drawSpace(a,T){
+  var hf=spHorizon(a), Re=Math.max(W,H)*spRadius(a), hy=H*(1-hf), cx=W/2, cy=hy+Re, i;
+  ctx.fillStyle='#03050b'; ctx.fillRect(0,0,W,H);
+  drawStars(1,a*0.004);
+  // 大气辉光 + 地球
+  var g=ctx.createRadialGradient(cx,cy,Re-4,cx,cy,Re+34);
+  g.addColorStop(0,'rgba(120,190,255,.75)'); g.addColorStop(.3,'rgba(90,160,255,.3)'); g.addColorStop(1,'rgba(60,120,255,0)');
+  ctx.fillStyle=g; ctx.beginPath(); ctx.arc(cx,cy,Re+34,0,6.2832); ctx.fill();
+  g=ctx.createRadialGradient(cx,cy,Re-H*hf*1.3,cx,cy,Re);
+  g.addColorStop(0,'#0d3566'); g.addColorStop(.8,'#1d5ea8'); g.addColorStop(1,'#4d97e0');
+  ctx.fillStyle=g; ctx.beginPath(); ctx.arc(cx,cy,Re,0,6.2832); ctx.fill();
+  // 地表的云和陆地向后掠过，表示飞船在向前飞
+  ctx.save(); ctx.beginPath(); ctx.arc(cx,cy,Re,0,6.2832); ctx.clip();
+  var dA=0.03, scroll=a*0.035, base=Math.floor(scroll/dA), vis=Math.ceil(Math.asin(Math.min(1,(W/2+160)/Re))/dA)+1;
+  for(i=-vis;i<=vis;i++){
+    var idx=i+base, th=idx*dA-scroll+(hash(idx)-.5)*dA, d=12+hash(idx+50)*H*hf*1.1;
+    var w=50+hash(idx+90)*130, hgt=w*(.16+.3*clamp(d/(H*hf+1),0,1));
+    var px=cx+(Re-d)*Math.sin(th), py=cy-(Re-d)*Math.cos(th);
+    ctx.fillStyle=hash(idx+130)<.38?'rgba(70,120,80,.75)':'rgba(255,255,255,.5)';
+    ctx.beginPath(); ctx.ellipse(px,py,w,hgt,th,0,6.2832); ctx.fill();
+  }
+  ctx.restore();
+  // 再入后段：天空渐渐变蓝
+  var haze=ramp(a,46.5,49.5);
+  if(haze>0){ctx.fillStyle='rgba(120,170,225,'+(0.78*haze).toFixed(3)+')'; ctx.fillRect(0,0,W,H);}
+
+  var sx=W/2, sy=H*0.36, len=Math.min(W*0.4,H*0.45), sp=len/S_LEN, ang=spAng(a)*D2R, se=shipEng(a);
+  // 等离子体尾迹（再入）
+  var pl=ramp(a,45,46)*(1-ramp(a,48.3,49.5));
+  if(pl>0){
+    var fl=.9+.1*Math.sin(flick*61), dx=-0.975, dy=-0.22, L=len*3.2*fl, nx=-dy, ny=dx, hw0=len*.42;
+    g=ctx.createLinearGradient(sx,sy,sx+dx*L,sy+dy*L);
+    g.addColorStop(0,'rgba(255,200,130,'+(.8*pl).toFixed(3)+')'); g.addColorStop(.35,'rgba(255,110,90,'+(.45*pl).toFixed(3)+')');
+    g.addColorStop(1,'rgba(255,60,160,0)');
+    ctx.fillStyle=g; ctx.beginPath();
+    ctx.moveTo(sx+nx*hw0-dx*len*.2,sy+ny*hw0-dy*len*.2); ctx.lineTo(sx+dx*L,sy+dy*L); ctx.lineTo(sx-nx*hw0-dx*len*.2,sy-ny*hw0-dy*len*.2);
+    ctx.closePath(); ctx.fill();
+  }
+  ctx.save(); ctx.translate(sx,sy); ctx.scale(sp,-sp); ctx.rotate(-ang); ctx.translate(0,-S_LEN/2);
+  if(se===6) flame(8.5,64*ramp(a,20.9,21.3),true,3);
+  else if(se===1) flame(3.2,34,true,3);
+  drawShip(a>27.4&&a<33.3);
+  if(pl>0){                         // 腹部的白热辉光
+    ctx.globalCompositeOperation='lighter';
+    g=ctx.createLinearGradient(3,0,10,0);
+    g.addColorStop(0,'rgba(255,170,90,0)'); g.addColorStop(.35,'rgba(255,225,190,'+(.95*pl).toFixed(3)+')'); g.addColorStop(1,'rgba(255,90,70,0)');
+    ctx.fillStyle=g; ctx.beginPath(); ctx.ellipse(6,24,4.2,30,0,0,6.2832); ctx.fill();
+    ctx.globalCompositeOperation='source-over';
+  }
+  // 星链卫星：一颗一颗从舱口送出，向后排成一串
+  if(a>=28&&a<33.3){
+    for(i=0;i<24;i++){
+      var age=a-(28+i*0.19); if(age<=0) break;
+      var lx=-6-7*Math.pow(age,.9), ly=29-2*age-1.5*age*age;
+      ctx.fillStyle='#dfe5ec'; ctx.fillRect(lx-.5,ly-2,1,4);
+      var pn=clamp((age-.7)*4,0,7);
+      if(pn>0){ctx.fillStyle='#3f7fd0'; ctx.fillRect(lx-.5-pn,ly-.9,pn,1.8);}
+    }
+  }
+  ctx.restore();
+  // 文字
+  drawTag(sx+len*.2,sy-len*.16,'二级 · 飞船',C_S);
+  var cap='';
+  if(a<24) cap='6 台发动机工作，加速入轨';
+  else if(a<28) cap='发动机已关机，沿轨道滑行';
+  else if(a<33.3) cap='星链卫星 已释放 '+clamp(Math.floor((a-28)/0.19)+1,0,24)+' / 24';
+  else if(a<40) cap='掉头，发动机朝向前进方向';
+  else if(a<41.5) cap='离轨点火：减速，轨道下降';
+  else if(a<45) cap='下降中，调整为腹部朝前';
+  else cap='再入大气层：靠腹部隔热瓦减速';
+  ctx.font='600 14px '+FONT; ctx.textAlign='center'; ctx.textBaseline='middle';
+  var cw=ctx.measureText(cap).width+20, cyy=Math.min(sy+len*.66,H-150);
+  ctx.fillStyle='rgba(6,10,18,.7)'; ctx.fillRect(sx-cw/2,cyy-13,cw,26);
+  ctx.fillStyle='#e8edf5'; ctx.fillText(cap,sx,cyy);
+  // 前进方向
+  ctx.font='12px '+FONT; ctx.fillStyle='rgba(255,255,255,.6)'; ctx.textAlign='right';
+  ctx.fillText('前进方向 →',W-(isWide?264:12),Math.max(sy-len*.5,isWide?40:196));
+}
+
+/* ---------- 5c. 地球全景（压缩带过的约 21 小时在轨飞行；也用于小地图） ---------- */
+function globeAlt(T){return smooth(T/488)*(1-smooth((T-79801)/(T_END-79801)));}
+function drawGlobe(cx,cy,R,T,big){
+  var TAU=6.2832, rot=TAU*T/DAY, site=Math.PI/2+rot, th=Math.PI/2+TAU*T/ORBIT_P, Ro=R*1.22, i;
+  var g=ctx.createRadialGradient(cx,cy,R*.97,cx,cy,R*1.1);
+  g.addColorStop(0,'rgba(110,180,255,.6)'); g.addColorStop(1,'rgba(80,140,255,0)');
+  ctx.fillStyle=g; ctx.beginPath(); ctx.arc(cx,cy,R*1.1,0,TAU); ctx.fill();
+  ctx.fillStyle='#1c5fa8'; ctx.beginPath(); ctx.arc(cx,cy,R,0,TAU); ctx.fill();
+  ctx.save(); ctx.beginPath(); ctx.arc(cx,cy,R,0,TAU); ctx.clip();
+  ctx.fillStyle='#3f7a52';
+  for(i=0;i<7;i++){                 // 随地球自转的陆地色块
+    var la=rot+i*0.9+hash(i+3)*.5, lr=R*(.25+.6*hash(i+11));
+    ctx.beginPath(); ctx.ellipse(cx+lr*Math.cos(la),cy-lr*Math.sin(la),R*(.14+.16*hash(i+21)),R*(.09+.1*hash(i+31)),-la,0,TAU); ctx.fill();
+  }
+  g=ctx.createLinearGradient(cx-R,cy,cx+R,cy);   // 昼夜：太阳在左
+  g.addColorStop(0,'rgba(0,0,12,0)'); g.addColorStop(.45,'rgba(0,0,12,.08)'); g.addColorStop(.62,'rgba(0,0,12,.62)'); g.addColorStop(1,'rgba(0,0,12,.8)');
+  ctx.fillStyle=g; ctx.fillRect(cx-R,cy-R,2*R,2*R);
+  ctx.restore();
+  // 轨道
+  ctx.strokeStyle='rgba(255,255,255,.28)'; ctx.lineWidth=1; ctx.setLineDash([4,5]);
+  ctx.beginPath(); ctx.arc(cx,cy,Ro,0,TAU); ctx.stroke(); ctx.setLineDash([]);
+  // 发射场
+  var px=cx+R*Math.cos(site), py=cy-R*Math.sin(site);
+  ctx.fillStyle='#fff'; ctx.beginPath(); ctx.arc(px,py,big?4:2.5,0,TAU); ctx.fill();
+  // 已释放的卫星留在轨道上
+  if(T>2087){
+    var spread=Math.min(1,(T-2087)/2500);
+    ctx.fillStyle='#cfe0ff';
+    for(i=0;i<6;i++){
+      var sa=th-(.05+i*.035)*spread-.04;
+      ctx.beginPath(); ctx.arc(cx+Ro*Math.cos(sa),cy-Ro*Math.sin(sa),big?1.8:1.1,0,TAU); ctx.fill();
+    }
+  }
+  // 二级：亮点 + 拖尾
+  var r=R+(Ro-R)*globeAlt(T), n=big?26:10;
+  ctx.lineWidth=big?3:2; ctx.lineCap='round';
+  for(i=0;i<n;i++){
+    ctx.strokeStyle='rgba(111,211,255,'+(.8*(1-i/n)).toFixed(3)+')';
+    ctx.beginPath(); ctx.arc(cx,cy,r,-th+i*.09,-th+(i+1)*.09+.01); ctx.stroke();
+  }
+  ctx.lineCap='butt';
+  var qx=cx+r*Math.cos(th), qy=cy-r*Math.sin(th);
+  ctx.fillStyle='#fff'; ctx.beginPath(); ctx.arc(qx,qy,big?5:3,0,TAU); ctx.fill();
+  ctx.strokeStyle=C_S; ctx.lineWidth=2; ctx.beginPath(); ctx.arc(qx,qy,big?8:4.5,0,TAU); ctx.stroke();
+  if(big){
+    ctx.font='600 12px '+FONT; ctx.textBaseline='middle';
+    var ox=Math.cos(site), oy=-Math.sin(site);
+    ctx.textAlign=ox>0.2?'right':(ox<-0.2?'left':'center');
+    ctx.fillStyle='#fff'; ctx.fillText('发射场',px-ox*14,py-oy*14);
+    ctx.textAlign=Math.cos(th)>=0?'left':'right';
+    ctx.fillStyle=C_S; ctx.fillText('二级',qx+Math.cos(th)*14,qy-Math.sin(th)*14);
+  }
+}
+function drawGlobeScene(a,T){
+  ctx.fillStyle='#03050b'; ctx.fillRect(0,0,W,H);
+  drawStars(1,0);
+  var R=Math.min(W,H)*0.25, cx=W/2, cy=H*0.52;
+  drawGlobe(cx,cy,R,T,true);
+  ctx.font='600 14px '+FONT; ctx.textAlign='center'; ctx.textBaseline='middle';
+  var y=Math.min(cy+R*1.22+34,H-128), l1='二级绕地球一圈又一圈，地球同时自转', l2='白点是发射场 · 圈数与轨道形状均为示意';
+  var w=Math.max(ctx.measureText(l1).width,ctx.measureText(l2).width)+22;
+  ctx.fillStyle='rgba(6,10,18,.7)'; ctx.fillRect(cx-w/2,y-14,w,48);
+  ctx.fillStyle='#e8edf5'; ctx.fillText(l1,cx,y);
+  ctx.font='12px '+FONT; ctx.fillStyle='#9fb0c6'; ctx.fillText(l2,cx,y+21);
+  // 阳光方向
+  ctx.fillStyle='rgba(255,230,160,.8)'; ctx.textAlign='left'; ctx.fillText('☀ 阳光 →',Math.max(12,cx-R*1.22-110),cy);
+}
+
+/* ---------- 6. 画布上的小面板：航迹小地图、发动机示意、机械臂俯视 ---------- */
+function panelBox(x,y,w,h,title){
+  ctx.fillStyle='rgba(8,12,22,.76)'; ctx.fillRect(x,y,w,h);
+  ctx.strokeStyle='rgba(255,255,255,.16)'; ctx.lineWidth=1; ctx.strokeRect(x+.5,y+.5,w-1,h-1);
+  ctx.font='11px '+FONT; ctx.fillStyle='#9fb0c6'; ctx.textAlign='left'; ctx.textBaseline='top'; ctx.fillText(title,x+7,y+5);
+}
+function pathLine(P,fn,a,color){
+  var i,q;
+  ctx.strokeStyle=color; ctx.lineWidth=1; ctx.globalAlpha=.3; ctx.beginPath();
+  for(i=0;i<P.length;i++){q=fn(P[i][1],P[i][2]); if(i) ctx.lineTo(q[0],q[1]); else ctx.moveTo(q[0],q[1]);}
+  ctx.stroke();
+  ctx.globalAlpha=1; ctx.lineWidth=2; ctx.beginPath();
+  for(i=0;i<P.length&&P[i][0]<=a;i++){q=fn(P[i][1],P[i][2]); if(i) ctx.lineTo(q[0],q[1]); else ctx.moveTo(q[0],q[1]);}
+  ctx.stroke();
+}
+function drawMini(a,T){
+  if(a>=33.2&&a<39.7) return;       // 全景场景本身就是大地图
+  var w=isWide?178:124, h=isWide?126:90, x=isWide?12:W-w-8, y=isWide?96:8;
+  var local=(a<21||a>=49.5);
+  panelBox(x,y,w,h,local?'航迹示意':'轨道示意');
+  ctx.save(); ctx.beginPath(); ctx.rect(x+1,y+18,w-2,h-19); ctx.clip();
+  if(local){
+    var up=a<21, x0=up?-300:-760, x1=up?3000:240, y0=0, y1=up?3500:1350;
+    var fn=function(px,py){return [x+6+(px-x0)/(x1-x0)*(w-12), y+h-9-(py-y0)/(y1-y0)*(h-32)];};
+    var gnd=fn(0,0);
+    ctx.strokeStyle='rgba(255,255,255,.35)'; ctx.lineWidth=1; ctx.beginPath(); ctx.moveTo(x,gnd[1]+.5); ctx.lineTo(x+w,gnd[1]+.5); ctx.stroke();
+    ctx.fillStyle='#cfd6df'; ctx.fillRect(gnd[0]-2,gnd[1]-9,3,9);         // 塔
+    var b=boosterAt(a), s=shipLocalAt(a), q;
+    if(up){ pathLine(PATH_S,fn,a,C_S); pathLine(PATH_B,fn,a,C_B); }
+    else  { pathLine(PATH_D,fn,a,C_S); }
+    q=fn(b.x+35*Math.sin(b.ang),b.y+35*Math.cos(b.ang)); ctx.fillStyle=C_B; ctx.beginPath(); ctx.arc(q[0],q[1],3,0,6.2832); ctx.fill();
+    q=fn(s.x+25*Math.sin(s.ang),s.y+25*Math.cos(s.ang)); ctx.fillStyle=C_S; ctx.beginPath(); ctx.arc(q[0],q[1],3,0,6.2832); ctx.fill();
+    ctx.restore();
+    ctx.font='11px '+FONT; ctx.textBaseline='top'; ctx.textAlign='right';
+    ctx.fillStyle=C_S; ctx.fillText('● 二级',x+w-6,y+5);
+    ctx.fillStyle=C_B; ctx.fillText('● 一级',x+w-50,y+5);
+  }else{
+    drawGlobe(x+w/2,y+18+(h-18)/2,(h-18)*.36,T,false);
+    ctx.restore();
+  }
+}
+function engDots(cx,cy,R,rings,lit,color){
+  // rings: [[数量, 半径比例, 点大小], ...]，从内到外；lit = 点亮几台（从内圈开始）
+  var k=0;
+  for(var r=0;r<rings.length;r++){
+    for(var i=0;i<rings[r][0];i++,k++){
+      var an=i/rings[r][0]*6.2832+r*.4, on=k<lit;
+      ctx.fillStyle=on?color:'#343c48';
+      ctx.beginPath(); ctx.arc(cx+R*rings[r][1]*Math.cos(an),cy+R*rings[r][1]*Math.sin(an),rings[r][2],0,6.2832); ctx.fill();
+      if(on){ctx.fillStyle='#fff'; ctx.beginPath(); ctx.arc(cx+R*rings[r][1]*Math.cos(an),cy+R*rings[r][1]*Math.sin(an),rings[r][2]*.45,0,6.2832); ctx.fill();}
+    }
+  }
+  ctx.strokeStyle='rgba(255,255,255,.3)'; ctx.lineWidth=1; ctx.beginPath(); ctx.arc(cx,cy,R+3,0,6.2832); ctx.stroke();
+}
+function drawEngines(a){
+  var w=156,h=84,x=isWide?12:8,y=H-30-h, be=boosterEng(a), se=shipEng(a);
+  panelBox(x,y,w,h,'发动机（亮＝工作中）');
+  engDots(x+44,y+46,22,[[3,.2,2.3],[10,.54,2.3],[20,.88,2.3]],be,'#ffc14d');
+  engDots(x+114,y+46,15,[[3,.3,2.8],[3,.74,3.8]],se,'#8fdcff');
+  ctx.font='11px '+FONT; ctx.textAlign='center'; ctx.textBaseline='bottom';
+  ctx.fillStyle=C_B; ctx.fillText('一级 '+be+'/33',x+44,y+h-1);
+  ctx.fillStyle=C_S; ctx.fillText('二级 '+se+'/6',x+114,y+h-1);
+}
+function drawCatch(a){              // 俯视图：两根机械臂怎么合拢
+  var isB=a<40;
+  if(!((a>=15.5&&a<21)||a>=54.5)) return;
+  var w=isWide?168:132, h=isWide?112:96, x=W-w-(isWide?12:8), y=H-30-h, open=armOpenAt(a), th=open*Math.PI/6;
+  panelBox(x,y,w,h,'俯视示意 · 两根机械臂');
+  var tx=x+14, cy=y+h/2+4, k=(w-50)/40*.9;   // k：每示意米多少像素
+  ctx.fillStyle='#39414d'; ctx.fillRect(tx,cy-11,20,22);
+  ctx.strokeStyle='#6a7482'; ctx.lineWidth=1; ctx.strokeRect(tx+.5,cy-10.5,19,21);
+  ctx.beginPath(); ctx.moveTo(tx,cy-11); ctx.lineTo(tx+20,cy+11); ctx.moveTo(tx+20,cy-11); ctx.lineTo(tx,cy+11); ctx.stroke();
+  var v=isB?boosterAt(a):shipLocalAt(a), dy=v.y-(isB?50:101), al=clamp(1-dy/320,0,1);
+  var vx=tx+20+20*k+clamp(v.x,-50,50)*k*.5;
+  ctx.globalAlpha=al*.9+.1*al; ctx.fillStyle=isB?C_B:C_S; ctx.beginPath(); ctx.arc(vx,cy,4.5*k,0,6.2832); ctx.fill();
+  ctx.globalAlpha=1;
+  ctx.strokeStyle='#c9d1dc'; ctx.lineWidth=3; ctx.lineCap='round';
+  for(var sgn=-1;sgn<=1;sgn+=2){
+    var hy=cy+sgn*5.2*k;
+    ctx.beginPath(); ctx.moveTo(tx+20,hy); ctx.lineTo(tx+20+38*k*Math.cos(th),hy+sgn*38*k*Math.sin(th)); ctx.stroke();
+  }
+  ctx.lineCap='butt';
+  ctx.font='600 11px '+FONT; ctx.textAlign='right'; ctx.textBaseline='bottom';
+  if(open>0.97){ctx.fillStyle='#9fb0c6'; ctx.fillText('张开，等'+(isB?'一级':'二级')+'落下',x+w-6,y+h-3);}
+  else if(open>0.03){ctx.fillStyle='#ffd27a'; ctx.fillText('正在合拢…',x+w-6,y+h-3);}
+  else{ctx.fillStyle='#7be08f'; ctx.fillText('已夹住 ✓',x+w-6,y+h-3);}
+}
+
+/* ---------- 7. 界面：时钟、横幅、事件清单、时间轴、按钮 ---------- */
+function $(id){return document.getElementById(id);}
+var elT=$('cT'), elE=$('cE'), elR=$('cR'), elClock=$('clock'), elBanner=$('banner'), elFF=$('ff');
+var elBT=$('bT'), elBN=$('bN'), elBD=$('bD'), elFill=$('tlFill'), elThumb=$('tlThumb'), elPlay=$('bPlay'), elReplay=$('replay');
+var tl=$('tl'), marks=[], items=[];
+var cur=0, playing=true, speed=1, dragging=false, wasPlaying=false, lastT=0;
+var cache={};
+function setText(el,key,v){if(cache[key]!==v){cache[key]=v;el.textContent=v;}}
+function setStyle(el,key,prop,v){if(cache[key]!==v){cache[key]=v;el.style[prop]=v;}}
+var NUM='①②③④⑤⑥⑦⑧⑨⑩⑪';
+
+(function buildUI(){
+  // 时间轴上的事件标记 + 右侧清单
+  EVENTS.forEach(function(ev,i){
+    var m=document.createElement('button');
+    m.className='mk'; m.style.left=(ev.a/DUR*100)+'%';
+    m.title=fmtT(ev.T)+' '+ev.full; m.setAttribute('aria-label',m.title);
+    m.innerHTML='<span>'+(i+1)+'</span><i></i>';
+    m.addEventListener('click',function(e){e.stopPropagation();seek(ev.a);});
+    tl.insertBefore(m,elThumb); marks.push(m);
+    var b=document.createElement('button');
+    b.innerHTML='<span class="k">'+(i+1)+'</span><span class="nm"></span><span class="tt"></span>';
+    b.querySelector('.nm').textContent=ev.name;
+    b.querySelector('.tt').textContent=fmtT(ev.T);
+    b.addEventListener('click',function(){seek(ev.a);});
+    $('listItems').appendChild(b); items.push(b);
+  });
+  $('tlZone').style.left=(FF0/DUR*100)+'%'; $('tlZone').style.width=((FF1-FF0)/DUR*100)+'%';
+  $('tlZl').style.left=((FF0+FF1)/2/DUR*100)+'%';
+  // 拖动时间轴
+  function seekFromPointer(e){
+    var r=tl.getBoundingClientRect();
+    seek(clamp((e.clientX-r.left)/r.width,0,1)*DUR);
+  }
+  tl.addEventListener('pointerdown',function(e){
+    if(e.target.closest&&e.target.closest('.mk')) return;   // 点在事件标记上：交给标记自己跳转
+    dragging=true; wasPlaying=playing;
+    if(tl.setPointerCapture) try{tl.setPointerCapture(e.pointerId);}catch(err){}
+    seekFromPointer(e); e.preventDefault();
+  });
+  tl.addEventListener('pointermove',function(e){if(dragging) seekFromPointer(e);});
+  function endDrag(){if(dragging){dragging=false; playing=wasPlaying&&cur<DUR; dirty=true;}}
+  tl.addEventListener('pointerup',endDrag); tl.addEventListener('pointercancel',endDrag);
+  // 按钮
+  elPlay.addEventListener('click',togglePlay);
+  $('bRe').addEventListener('click',replay); elReplay.addEventListener('click',replay);
+  $('bPrev').addEventListener('click',function(){jumpEvent(-1);});
+  $('bNext').addEventListener('click',function(){jumpEvent(1);});
+  $('speeds').addEventListener('click',function(e){
+    var s=e.target.getAttribute&&e.target.getAttribute('data-s'); if(!s) return;
+    speed=parseFloat(s); dirty=true;
+    var bs=this.querySelectorAll('button');
+    for(var i=0;i<bs.length;i++) bs[i].className=(bs[i]===e.target)?'on':'';
+  });
+  // 键盘：空格 播放/暂停，←/→ 上一/下一事件，R 重播
+  window.addEventListener('keydown',function(e){
+    if(e.key===' '||e.code==='Space'){e.preventDefault();togglePlay();}
+    else if(e.key==='ArrowLeft') jumpEvent(-1);
+    else if(e.key==='ArrowRight') jumpEvent(1);
+    else if(e.key==='r'||e.key==='R') replay();
+  });
+  window.addEventListener('resize',resize);
+  if(window.ResizeObserver) new ResizeObserver(resize).observe(stage);
+})();
+function seek(a){cur=clamp(a,0,DUR); dirty=true;}
+function togglePlay(){
+  if(cur>=DUR){replay();return;}
+  playing=!playing; dirty=true;
+}
+function replay(){cur=0; playing=true; dirty=true;}
+function jumpEvent(dir){
+  var i;
+  if(dir>0){for(i=0;i<EVENTS.length;i++) if(EVENTS[i].a>cur+0.01){seek(EVENTS[i].a);return;} seek(DUR);}
+  else{for(i=EVENTS.length-1;i>=0;i--) if(EVENTS[i].a<cur-0.4){seek(EVENTS[i].a);return;} seek(0);}
+}
+function updateHud(a,T){
+  var i, ei=0;
+  for(i=0;i<EVENTS.length;i++) if(EVENTS[i].a<=a+1e-6) ei=i;
+  var ev=EVENTS[ei], age=a-ev.a;
+  setText(elT,'t',fmtT(T));
+  setText(elE,'e',NUM.charAt(ei)+' '+ev.name);
+  var rate=rateAt(a)*speed, rs=rate>=100?Math.round(rate).toLocaleString('en-US'):(rate>=10?String(Math.round(rate)):rate.toFixed(1));
+  setText(elR,'r','时间流速 约 ×'+rs+(rate>=100?'（快进）':''));
+  var inFF=a>FF0+0.01&&a<FF1-0.01;
+  if(cache.ffc!==inFF){cache.ffc=inFF; elClock.className='hud'+(inFF?' ff':'');}
+  // 事件横幅：事件发生后显示约 3 秒
+  var al=age<2.3?1:(age<3?1-(age-2.3)/.7:0);
+  if(inFF) al=0;
+  setStyle(elBanner,'ba','opacity',al.toFixed(2));
+  setStyle(elFF,'fa','opacity',inFF?'1':'0');
+  setText(elBT,'bt','事件 '+(ei+1)+'/'+EVENTS.length+' · '+fmtT(ev.T));
+  setText(elBN,'bn',ev.full); setText(elBD,'bd',ev.desc);
+  if(cache.ei!==ei){
+    cache.ei=ei;
+    for(i=0;i<EVENTS.length;i++){
+      var c=i<ei?' done':(i===ei?' cur':'');
+      marks[i].className='mk'+c; items[i].className=c.slice(1);
+    }
+  }
+  var pct=(a/DUR*100).toFixed(2)+'%';
+  setStyle(elFill,'fw','width',pct); setStyle(elThumb,'tx','left',pct);
+  setText(elPlay,'pl',a>=DUR?'↺ 重播':(playing?'❚❚ 暂停':'▶ 播放'));
+  setStyle(elReplay,'rp','display',a>=DUR?'block':'none');
+}
+
+/* ---------- 8. 主循环 ---------- */
+function render(){
+  ctx.setTransform(dpr,0,0,dpr,0,0);
+  ctx.globalAlpha=1;
+  var a=cur, T=timeAt(a), i;
+  flick=a;
+  if(a<CUTS[0]) drawLocal(a);
+  else if(a<CUTS[1]) drawSpace(a,T);
+  else if(a<CUTS[2]) drawGlobeScene(a,T);
+  else if(a<CUTS[3]) drawSpace(a,T);
+  else drawLocal(a);
+  // 场景切换处的黑场过渡
+  var dip=0;
+  for(i=0;i<CUTS.length;i++) dip=Math.max(dip,1-Math.abs(a-CUTS[i])/0.35);
+  if(dip>0){ctx.fillStyle='rgba(0,0,0,'+dip.toFixed(3)+')'; ctx.fillRect(0,0,W,H);}
+  drawMini(a,T); drawEngines(a); drawCatch(a);
+  updateHud(a,T);
+}
+function frame(now){
+  var dt=Math.min(0.1,(now-lastT)/1000); lastT=now;
+  if(playing&&!dragging){
+    cur+=dt*speed;
+    if(cur>=DUR){cur=DUR; playing=false;}   // 播完停在最后一幕
+    dirty=true;
+  }
+  if(dirty){dirty=false; render();}
+  window.requestAnimationFrame(frame);
+}
+// 调试用：地址后加 ?t=19.5 可停在指定的动画进度（秒）
+(function(){
+  var m=/[?&]t=([\d.]+)/.exec(window.location.search||'');
+  if(m){cur=clamp(parseFloat(m[1])||0,0,DUR); playing=false;}
+})();
+resize();
+window.requestAnimationFrame(function(now){lastT=now; frame(now);});
+</script>
+</body>
+</html>
