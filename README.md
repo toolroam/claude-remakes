@@ -8,6 +8,7 @@
 |---|---|---|---|
 | `mech-flight/` | 机甲飞行射击网页小游戏，单个 HTML，不用任何外部库 | https://toolroam.github.io/claude-remakes/mech-flight/ （加 `?demo=1` 看自动演示） | 见下 |
 | `starship-catch/` | 星舰第 16 次飞行的两级回收示意动画，60 秒，时间轴可拖可变速；同一份提示词，两个模型各一版，都是单个 HTML | Opus 5.6：https://toolroam.github.io/claude-remakes/starship-catch/opus-5-6.html <br> Fable 5.2：https://toolroam.github.io/claude-remakes/starship-catch/fable-5-2.html | 见下 |
+| `new-year-bell/` | 34 秒动画「古钟视角的新年钟声」的提示词，这里只放提示词，不放成片；倒计时和 2027 烟花是后期另加的，不在里面 | 无 | 见 [`new-year-bell/PROMPT.md`](new-year-bell/PROMPT.md) |
 
 ## mech-flight
 
