@@ -1,0 +1,767 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>钢翼巡天 · SKY FRAME</title>
+<style>
+  html,body{margin:0;height:100%;overflow:hidden;background:#05040f;}
+  canvas{display:block;}
+  #ov{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;pointer-events:none;
+      font-family:system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;color:#e6f3ff;}
+  .panel{background:rgba(8,10,32,.74);border:1px solid rgba(120,210,255,.45);padding:26px 42px 22px;border-radius:12px;
+         text-align:center;box-shadow:0 0 50px rgba(80,170,255,.25),inset 0 0 30px rgba(80,170,255,.08);}
+  h1{margin:0;font-size:42px;letter-spacing:8px;color:#a8ecff;text-shadow:0 0 14px #39f;}
+  .sub{font-size:13px;letter-spacing:5px;color:#8fb5d8;margin:4px 0 18px;}
+  table{margin:0 auto 16px;border-collapse:collapse;font-size:15px;}
+  td{padding:4px 12px;text-align:left;}
+  td.k{color:#ffd27a;font-family:ui-monospace,Menlo,Consolas,monospace;text-align:right;}
+  .go{font-size:18px;color:#9fffcf;animation:bl 1.1s infinite;}
+  .hint{font-size:12px;color:#7d8fb0;margin-top:12px;}
+  .big{font-size:30px;color:#ffb070;margin:8px 0 14px;font-family:ui-monospace,Menlo,Consolas,monospace;}
+  @keyframes bl{50%{opacity:.35}}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="ov"></div>
+<script>
+(() => {
+'use strict';
+
+/* ================= 基础设置 ================= */
+const DEMO = new URLSearchParams(location.search).get('demo') === '1';
+const cv = document.getElementById('c');
+const ctx = cv.getContext('2d');
+const ov = document.getElementById('ov');
+
+// World constants (x right, y up, z forward)
+const NEAR = 0.5, FOG0 = 50, FOG1 = 470, SPAWN = 470;   // near plane, fog range, spawn distance
+const BX = 20, BYMIN = 4.5, BYMAX = 28, LAT = 30;      // flight corridor & lateral speed
+const PH = { x: 1.5, yb: 3.2, yt: 1.6, z: 1.0 };       // player hitbox (half x, below, above, half z)
+const FOGC = [88, 52, 108];                             // fog / horizon color
+const LIGHT = (() => { const l = Math.hypot(0.45, 0.8, -0.55); return [0.45 / l, 0.8 / l, -0.55 / l]; })();
+
+let W = 0, H = 0, DPR = 1, F = 600, vignette = null;
+const cam = { x: 0, y: 12, z: -11, pitch: 0.1 };
+let cp = 1, sp = 0;                                     // cos/sin of camera pitch
+
+const rnd = (a, b) => a + Math.random() * (b - a);
+const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+
+function resize() {
+  DPR = Math.min(window.devicePixelRatio || 1, 1.5);
+  W = innerWidth; H = innerHeight;
+  cv.width = W * DPR; cv.height = H * DPR;
+  cv.style.width = W + 'px'; cv.style.height = H + 'px';
+  // pre-render vignette once per resize
+  vignette = document.createElement('canvas');
+  vignette.width = W; vignette.height = H;
+  const v = vignette.getContext('2d');
+  const g = v.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.35, W / 2, H / 2, Math.max(W, H) * 0.75);
+  g.addColorStop(0, 'rgba(0,0,0,0)'); g.addColorStop(1, 'rgba(0,0,10,0.6)');
+  v.fillStyle = g; v.fillRect(0, 0, W, H);
+}
+addEventListener('resize', resize);
+resize();
+
+// Glow sprites (generated at runtime, no external images)
+function makeGlow(r, g, b) {
+  const c = document.createElement('canvas'); c.width = c.height = 64;
+  const x = c.getContext('2d');
+  const gr = x.createRadialGradient(32, 32, 0, 32, 32, 32);
+  gr.addColorStop(0, 'rgba(255,255,255,1)');
+  gr.addColorStop(0.22, `rgba(${r},${g},${b},0.9)`);
+  gr.addColorStop(0.55, `rgba(${r},${g},${b},0.25)`);
+  gr.addColorStop(1, `rgba(${r},${g},${b},0)`);
+  x.fillStyle = gr; x.fillRect(0, 0, 64, 64);
+  return c;
+}
+const GL = {
+  cyan: makeGlow(80, 220, 255), orange: makeGlow(255, 130, 40), red: makeGlow(255, 50, 60),
+  yellow: makeGlow(255, 220, 120), white: makeGlow(210, 225, 255), magenta: makeGlow(255, 80, 220)
+};
+
+// Background decoration: far skyline & stars (random, generated once)
+const SKY = []; let SKYW = 0;
+while (SKYW < 2400) { const w = rnd(18, 70); SKY.push([SKYW, w, rnd(8, 75)]); SKYW += w; }
+const STARS = []; for (let i = 0; i < 140; i++) STARS.push([Math.random(), Math.random() * 0.55, Math.random() * 1.3 + 0.3]);
+
+/* ================= 3D 数学 / 投影 ================= */
+// rotation matrix R = Rz(roll) * Rx(pitch) * Ry(yaw), row-major 3x3
+function mat(roll, pitch, yaw) {
+  const cr = Math.cos(roll), sr = Math.sin(roll), cx = Math.cos(pitch), sx = Math.sin(pitch);
+  const cy = Math.cos(yaw), sy = Math.sin(yaw);
+  const a = [cr, -sr * cx, sr * sx, sr, cr * cx, -cr * sx, 0, sx, cx];
+  const m = new Array(9);
+  for (let i = 0; i < 3; i++) {
+    const a0 = a[i * 3], a1 = a[i * 3 + 1], a2 = a[i * 3 + 2];
+    m[i * 3] = a0 * cy - a2 * sy; m[i * 3 + 1] = a1; m[i * 3 + 2] = a0 * sy + a2 * cy;
+  }
+  return m;
+}
+// world -> camera space (camera pitched down by cam.pitch). Result in TX,TY,TZ
+let TX = 0, TY = 0, TZ = 0, PX = 0, PY = 0, PZ = 0;
+function toCam(x, y, z) {
+  const dx = x - cam.x, dy = y - cam.y, dz = z - cam.z;
+  TX = dx; TY = dy * cp + dz * sp; TZ = -dy * sp + dz * cp;
+}
+// perspective projection; returns false if behind near plane
+function proj(x, y, z) {
+  toCam(x, y, z);
+  if (TZ < NEAR) return false;
+  PX = W / 2 + TX / TZ * F; PY = H / 2 - TY / TZ * F; PZ = TZ;
+  return true;
+}
+function fogT(d) { const t = (d - FOG0) / (FOG1 - FOG0); return t < 0 ? 0 : t > 1 ? 1 : t; }
+function shade(col, k, t) {
+  const r = Math.min(255, col[0] * k) * (1 - t) + FOGC[0] * t;
+  const g = Math.min(255, col[1] * k) * (1 - t) + FOGC[1] * t;
+  const b = Math.min(255, col[2] * k) * (1 - t) + FOGC[2] * t;
+  return `rgb(${r | 0},${g | 0},${b | 0})`;
+}
+
+// Box geometry: 8 corners (bit0=x, bit1=y, bit2=z), 6 faces with local normals
+const VW = new Float64Array(24), VC = new Float64Array(24);
+const FACES = [[1, 3, 7, 5, 1, 0, 0], [0, 4, 6, 2, -1, 0, 0], [2, 6, 7, 3, 0, 1, 0],
+               [0, 1, 5, 4, 0, -1, 0], [4, 5, 7, 6, 0, 0, 1], [0, 2, 3, 1, 0, 0, -1]];
+const EMIS = { emis: true };
+
+// clip a face against the near plane in camera space and project -> flat [x,y,...]
+function clipProj(f) {
+  const out = [];
+  for (let k = 0; k < 4; k++) {
+    const a = f[k] * 3, b = f[(k + 1) & 3] * 3;
+    const az = VC[a + 2], bz = VC[b + 2];
+    if (az >= NEAR) out.push(W / 2 + VC[a] / az * F, H / 2 - VC[a + 1] / az * F);
+    if ((az >= NEAR) !== (bz >= NEAR)) {
+      const t = (NEAR - az) / (bz - az);
+      const x = VC[a] + (VC[b] - VC[a]) * t, y = VC[a + 1] + (VC[b + 1] - VC[a + 1]) * t;
+      out.push(W / 2 + x / NEAR * F, H / 2 - y / NEAR * F);
+    }
+  }
+  return out.length >= 6 ? out : null;
+}
+
+// Emit visible, lit, fogged faces of a (optionally rotated) box into `out`
+function emitBox(out, cx, cy, cz, hx, hy, hz, M, col, o) {
+  let front = false;
+  for (let i = 0; i < 8; i++) {
+    const lx = i & 1 ? hx : -hx, ly = i & 2 ? hy : -hy, lz = i & 4 ? hz : -hz;
+    let wx, wy, wz;
+    if (M) {
+      wx = cx + M[0] * lx + M[1] * ly + M[2] * lz;
+      wy = cy + M[3] * lx + M[4] * ly + M[5] * lz;
+      wz = cz + M[6] * lx + M[7] * ly + M[8] * lz;
+    } else { wx = cx + lx; wy = cy + ly; wz = cz + lz; }
+    const j = i * 3;
+    VW[j] = wx; VW[j + 1] = wy; VW[j + 2] = wz;
+    toCam(wx, wy, wz);
+    VC[j] = TX; VC[j + 1] = TY; VC[j + 2] = TZ;
+    if (TZ > NEAR) front = true;
+  }
+  if (!front) return;
+  for (const f of FACES) {
+    let nx = f[4], ny = f[5], nz = f[6];
+    if (M) {
+      const a = nx, b = ny, c = nz;
+      nx = M[0] * a + M[1] * b + M[2] * c; ny = M[3] * a + M[4] * b + M[5] * c; nz = M[6] * a + M[7] * b + M[8] * c;
+    }
+    let mx = 0, my = 0, mz = 0;
+    for (let k = 0; k < 4; k++) { const j = f[k] * 3; mx += VW[j]; my += VW[j + 1]; mz += VW[j + 2]; }
+    mx = mx / 4 - cam.x; my = my / 4 - cam.y; mz = mz / 4 - cam.z;
+    if (nx * mx + ny * my + nz * mz >= 0) continue;          // back-face culling
+    const p = clipProj(f); if (!p) continue;
+    const dist = Math.sqrt(mx * mx + my * my + mz * mz);
+    const t = fogT(dist);
+    let fill;
+    if (o && o.emis) fill = shade(col, 1, t * 0.6);
+    else {
+      // Lambert + ambient + small sky term
+      const dif = Math.max(0, nx * LIGHT[0] + ny * LIGHT[1] + nz * LIGHT[2]);
+      fill = shade(col, 0.36 + 0.66 * dif + (ny > 0.5 ? 0.1 : 0), t);
+    }
+    const face = { p, c: fill, e: null };
+    if (o && o.edge) face.e = `rgba(${o.edge[0]},${o.edge[1]},${o.edge[2]},${(1 - t) * 0.95})`;
+    // window stripes on vertical faces of city buildings
+    if (o && o.win && !M && ny === 0 && dist < 260) {
+      const bot = []; for (let k = 0; k < 4; k++) if (!(f[k] & 2)) bot.push(f[k]);
+      const n = Math.floor(hy * 2 / 3.2), w = [];
+      for (let r = 1; r < n; r++) {
+        if (((o.seed * 7 + r * 13) % 10) < 3) continue;      // some floors dark
+        const fr = r / n;
+        const a = bot[0] * 3, a2 = (bot[0] | 2) * 3, b = bot[1] * 3, b2 = (bot[1] | 2) * 3;
+        const x1 = VC[a] + (VC[a2] - VC[a]) * fr, y1 = VC[a + 1] + (VC[a2 + 1] - VC[a + 1]) * fr, z1 = VC[a + 2] + (VC[a2 + 2] - VC[a + 2]) * fr;
+        const x2 = VC[b] + (VC[b2] - VC[b]) * fr, y2 = VC[b + 1] + (VC[b2 + 1] - VC[b + 1]) * fr, z2 = VC[b + 2] + (VC[b2 + 2] - VC[b + 2]) * fr;
+        const qx1 = x1 + (x2 - x1) * 0.12, qy1 = y1 + (y2 - y1) * 0.12, qz1 = z1 + (z2 - z1) * 0.12;
+        const qx2 = x1 + (x2 - x1) * 0.88, qy2 = y1 + (y2 - y1) * 0.88, qz2 = z1 + (z2 - z1) * 0.88;
+        if (qz1 < NEAR || qz2 < NEAR) continue;
+        w.push(W / 2 + qx1 / qz1 * F, H / 2 - qy1 / qz1 * F, W / 2 + qx2 / qz2 * F, H / 2 - qy2 / qz2 * F);
+      }
+      if (w.length) {
+        face.w = w;
+        face.wc = `rgba(${o.win[0]},${o.win[1]},${o.win[2]},${(1 - t) * 0.6})`;
+        face.ww = clamp(0.8 * F / dist, 0.5, 3);
+      }
+    }
+    out.push(face);
+  }
+}
+
+/* ================= 输入 ================= */
+const keys = {};
+addEventListener('keydown', e => {
+  keys[e.code] = true;
+  if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) e.preventDefault();
+  if (e.code === 'KeyR') startGame();
+  else if ((e.code === 'Space' || e.code === 'Enter') && S.state === 'title') startGame();
+});
+addEventListener('keyup', e => { keys[e.code] = false; });
+addEventListener('blur', () => { for (const k in keys) keys[k] = false; });
+
+/* ================= 游戏状态 ================= */
+let S = null;
+function reset(state) {
+  S = {
+    state, t: 0, px: 0, py: 12, pz: 0, vx: 0, vy: 0, speed: 52, boost: 0, energy: 100, hp: 100,
+    kills: 0, score: 0, inv: state === 'play' ? 1.5 : 0, fireCD: 0, side: 1, shake: 0, hurt: 0,
+    roll: 0, yaw: 0, lean: 0.32, camBack: 11, muzzle: [0, 0],
+    obs: [], deco: [], drones: [], bullets: [], orbs: [], parts: [], debris: [], lines: [],
+    nextObs: 130, nextDrone: 110, nextDeco: -30, ai: { tx: 0, ty: 12, boost: false }, deadT: 0, dead: false
+  };
+  cam.x = 0; cam.y = S.py * 0.8 + 3.6; cam.z = -11;
+  spawnAll();
+}
+function startGame() { reset('play'); ov.innerHTML = ''; }
+function showTitle() {
+  ov.innerHTML = `<div class="panel"><h1>钢翼巡天</h1><div class="sub">SKY FRAME · 机甲飞行射击</div>
+  <table>
+   <tr><td class="k">W / ↑</td><td>上升</td><td class="k">S / ↓</td><td>下降</td></tr>
+   <tr><td class="k">A / ←</td><td>左移</td><td class="k">D / →</td><td>右移</td></tr>
+   <tr><td class="k">空格</td><td>射击</td><td class="k">Shift</td><td>冲刺</td></tr>
+   <tr><td class="k">R</td><td>重新开始</td><td></td><td></td></tr>
+  </table>
+  <div>击落无人机得分，避开障碍物与红色弹丸</div><br>
+  <div class="go">按 空格 / Enter 开始</div>
+  <div class="hint">网址加 ?demo=1 进入自动演示</div></div>`;
+}
+function showOver() {
+  ov.innerHTML = `<div class="panel"><h1 style="color:#ff9a7a;text-shadow:0 0 14px #f53">机体损毁</h1>
+  <div class="big">SCORE ${S.score}</div><div>击落 ${S.kills} 架 · 飞行 ${Math.floor(S.pz)} m</div><br>
+  <div class="go">${DEMO ? '演示即将重新开始…' : '按 R 重新开始'}</div></div>`;
+}
+
+/* ================= 生成物体 ================= */
+// Side city buildings (decoration, no collision)
+function spawnDeco(z) {
+  for (const side of [-1, 1]) {
+    if (Math.random() < 0.85) {
+      const w = rnd(4, 9), d = rnd(4, 10), h = rnd(12, 62), x = side * (30 + w + rnd(0, 12));
+      const tone = rnd(0.8, 1.15);
+      const wins = [[255, 190, 110], [110, 220, 255], [255, 120, 200]];
+      S.deco.push({ x0: x - w, x1: x + w, y0: 0, y1: h, z0: z - d, z1: z + d,
+        col: [48 * tone, 52 * tone, 84 * tone],
+        o: { win: Math.random() < 0.75 ? wins[(Math.random() * 3) | 0] : null, seed: (Math.random() * 1000) | 0 },
+        beacon: h > 48 });
+    }
+    if (Math.random() < 0.45) {
+      const w = rnd(8, 16), h = rnd(40, 115), x = side * (75 + rnd(0, 45));
+      S.deco.push({ x0: x - w, x1: x + w, y0: 0, y1: h, z0: z - w, z1: z + w, col: [40, 42, 72], o: null, beacon: h > 90 });
+    }
+  }
+}
+// Obstacles inside the flight corridor (collide)
+const EDGE = [255, 140, 50];
+function spawnObs(z) {
+  const r = Math.random();
+  if (r < 0.45) {                    // ground pillar
+    const w = rnd(2, 5), d = rnd(2, 5), h = rnd(10, 34), x = rnd(-BX, BX);
+    S.obs.push({ x0: x - w, x1: x + w, y0: 0, y1: h, z0: z - d, z1: z + d, col: [112, 72, 98], o: { edge: EDGE } });
+  } else if (r < 0.75) {             // floating block
+    const s = rnd(2, 4.5), x = rnd(-BX, BX), y = rnd(7, 25);
+    S.obs.push({ x0: x - s, x1: x + s, y0: y - s, y1: y + s, z0: z - s, z1: z + s, col: [82, 92, 128], o: { edge: [90, 220, 255] } });
+  } else {                           // horizontal beam across the corridor + supports
+    const y = rnd(9, 20), th = 1.3;
+    S.obs.push({ x0: -34, x1: 34, y0: y - th, y1: y + th, z0: z - 1.5, z1: z + 1.5, col: [120, 100, 70], o: { edge: [255, 210, 80] } });
+    for (const s of [-1, 1]) S.deco.push({ x0: s * 36 - 2, x1: s * 36 + 2, y0: 0, y1: y + th, z0: z - 2, z1: z + 2, col: [70, 66, 80], o: null });
+  }
+}
+function spawnDrone(z) {
+  const n = Math.random() < 0.3 ? 3 : 1;
+  const bx = rnd(-BX + 4, BX - 4), by = rnd(BYMIN + 3, BYMAX - 3);
+  for (let i = 0; i < n; i++) {
+    const x = clamp(bx + (n > 1 ? (i - 1) * 5 : 0), -BX, BX);
+    S.drones.push({ bx: x, by, x, y: by, z: z + i * 7, ph: rnd(0, 6.28), ax: rnd(1.5, 5), ay: rnd(0.8, 2.5),
+      hp: 2, cd: rnd(0.6, 2.2), spin: rnd(0, 6), hit: 0 });
+  }
+}
+function spawnAll() {
+  while (S.nextDeco < S.pz + SPAWN) { spawnDeco(S.nextDeco); S.nextDeco += rnd(15, 26); }
+  if (S.state !== 'play') return;
+  const diff = Math.min(1, S.pz / 12000);                // difficulty 0..1
+  while (S.nextObs < S.pz + SPAWN) { spawnObs(S.nextObs); S.nextObs += rnd(28, 60) - diff * 12; }
+  while (S.nextDrone < S.pz + SPAWN) { spawnDrone(S.nextDrone); S.nextDrone += rnd(40, 90) - diff * 22; }
+}
+
+/* ================= 特效 ================= */
+function explode(x, y, z, n, big) {
+  for (let i = 0; i < n; i++) {
+    const a = rnd(0, 6.283), b = Math.acos(rnd(-1, 1)), v = rnd(4, big ? 26 : 16);
+    S.parts.push({ x, y, z, vx: Math.sin(b) * Math.cos(a) * v, vy: Math.cos(b) * v, vz: Math.sin(b) * Math.sin(a) * v,
+      life: rnd(0.4, 1.1), max: 1, s: rnd(0.5, 1.4) * (big ? 1.5 : 1), img: Math.random() < 0.5 ? GL.orange : GL.yellow });
+    S.parts[S.parts.length - 1].max = S.parts[S.parts.length - 1].life;
+  }
+  S.parts.push({ x, y, z, vx: 0, vy: 0, vz: 0, life: 0.3, max: 0.3, s: big ? 14 : 7, img: GL.white });
+  for (let i = 0; i < (big ? 10 : 5); i++)
+    S.debris.push({ x, y, z, vx: rnd(-10, 10), vy: rnd(-2, 12), vz: rnd(-10, 10), rx: 0, ry: 0,
+      wx: rnd(-8, 8), wy: rnd(-8, 8), s: rnd(0.15, 0.4), life: rnd(1, 2) });
+}
+function sparks(x, y, z, n, img) {
+  for (let i = 0; i < n; i++)
+    S.parts.push({ x, y, z, vx: rnd(-8, 8), vy: rnd(-8, 8), vz: rnd(-8, 4), life: 0.35, max: 0.35, s: rnd(0.3, 0.7), img });
+}
+function damage(n) {
+  if (S.state !== 'play') return;
+  S.hp -= n; S.hurt = 1; S.shake = 1;
+  if (S.hp <= 0) {
+    S.hp = 0; S.state = 'over'; S.dead = true; S.deadT = 0;
+    explode(S.px, S.py - 0.8, S.pz, 70, true);
+    showOver();
+  }
+}
+
+/* ================= 控制（键盘 / 自动驾驶） ================= */
+function keyControl() {
+  return {
+    ix: (keys.KeyD || keys.ArrowRight ? 1 : 0) - (keys.KeyA || keys.ArrowLeft ? 1 : 0),
+    iy: (keys.KeyW || keys.ArrowUp ? 1 : 0) - (keys.KeyS || keys.ArrowDown ? 1 : 0),
+    fire: !!keys.Space, boost: !!(keys.ShiftLeft || keys.ShiftRight)
+  };
+}
+// Autopilot: score candidate positions on a grid (obstacles, enemy shots, target drone)
+function aiControl() {
+  const look = S.speed * 1.5 + 25;
+  const near = S.obs.filter(o => o.z1 > S.pz - PH.z && o.z0 < S.pz + look);
+  let tgt = null, td = 1e9;
+  for (const d of S.drones) { const dz = d.z - S.pz; if (dz > 28 && dz < 230 && dz < td) { td = dz; tgt = d; } }
+  let best = 1e18, bx = S.px, by = S.py;
+  const m = 1.3;
+  for (let x = -BX; x <= BX + 0.01; x += 2.5) {
+    for (let y = BYMIN; y <= BYMAX + 0.01; y += 2) {
+      let s = 0;
+      for (const o of near)
+        if (x + PH.x + m > o.x0 && x - PH.x - m < o.x1 && y + PH.yt + m > o.y0 && y - PH.yb - m < o.y1)
+          s += 8000 / (1 + Math.max(0, o.z0 - S.pz) * 0.04);
+      for (const b of S.orbs) {
+        const dz = b.z - S.pz;
+        if (dz > -2 && dz < 45) { const dd = Math.hypot(x - b.x, y - 0.6 - b.y); if (dd < 3.5) s += 600 * (1 - dd / 3.5); }
+      }
+      for (const d of S.drones) {
+        const dz = d.z - S.pz;
+        if (dz > -2 && dz < 22 && Math.hypot(x - d.x, y - d.y) < 4.5) s += 900;
+      }
+      s += Math.hypot(x - S.px, y - S.py) * 2.5;
+      s += tgt ? Math.hypot(x - tgt.x, y - 0.6 - tgt.y) * 3 : Math.abs(y - 13) * 0.8 + Math.abs(x) * 0.3;
+      s += Math.hypot(x - S.ai.tx, y - S.ai.ty) * 1.2;   // hysteresis
+      if (s < best) { best = s; bx = x; by = y; }
+    }
+  }
+  S.ai.tx = bx; S.ai.ty = by;
+  let ax = bx, ay = by;
+  // fine aim directly at drone when path is clear
+  if (tgt && best < 400 && Math.hypot(bx - tgt.x, by - 0.6 - tgt.y) < 3) { ax = clamp(tgt.x, -BX, BX); ay = clamp(tgt.y + 0.6, BYMIN, BYMAX); }
+  const clear = near.length === 0;
+  if (S.ai.boost) { if (S.energy < 20 || !clear) S.ai.boost = false; }
+  else if (clear && S.energy > 75 && !tgt) S.ai.boost = true;
+  return { ix: clamp((ax - S.px) / 3, -1, 1), iy: clamp((ay - S.py) / 3, -1, 1), fire: !!tgt, boost: S.ai.boost };
+}
+
+/* ================= 更新 ================= */
+function fire() {
+  const M = mat(S.roll, S.lean, S.yaw);
+  S.side = -S.side;
+  const lx = S.side * 1.3, ly = -0.62, lz = 1.8;   // gun muzzle in mech local space
+  const x = S.px + M[0] * lx + M[1] * ly + M[2] * lz, y = S.py + M[3] * lx + M[4] * ly + M[5] * lz, z = S.pz + M[6] * lx + M[7] * ly + M[8] * lz;
+  S.bullets.push({ x, y, z, prev: z, life: 2.2 });
+  S.muzzle[S.side > 0 ? 1 : 0] = 0.06;
+}
+const hitBox = (o, x, y, z) => x + PH.x > o.x0 && x - PH.x < o.x1 && y + PH.yt > o.y0 && y - PH.yb < o.y1 && z + PH.z > o.z0 && z - PH.z < o.z1;
+const inBox = (o, x, y, z) => x > o.x0 && x < o.x1 && y > o.y0 && y < o.y1 && z > o.z0 && z < o.z1;
+
+function update(dt) {
+  S.t += dt;
+  const play = S.state === 'play';
+  if (S.state === 'over') {
+    S.deadT += dt; S.speed *= Math.pow(0.35, dt); S.pz += S.speed * dt;
+    if (DEMO && S.deadT > 3) startGame();
+  } else {
+    const c = (DEMO || S.state === 'title') ? aiControl() : keyControl();
+    const boosting = c.boost && S.energy > 1;
+    S.energy = clamp(S.energy + (boosting ? -38 : 16) * dt, 0, 100);
+    S.boost += ((boosting ? 1 : 0) - S.boost) * Math.min(1, dt * 4);
+    const base = 52 + Math.min(38, S.pz / 500);              // gets faster over distance
+    S.speed += (base * (1 + 0.8 * S.boost) - S.speed) * Math.min(1, dt * 3);
+    S.vx += (c.ix * LAT - S.vx) * Math.min(1, dt * 5);
+    S.vy += (c.iy * LAT - S.vy) * Math.min(1, dt * 5);
+    S.px += S.vx * dt; S.py += S.vy * dt; S.pz += S.speed * dt;
+    if (S.px < -BX) { S.px = -BX; S.vx = Math.max(0, S.vx); }
+    if (S.px > BX) { S.px = BX; S.vx = Math.min(0, S.vx); }
+    if (S.py < BYMIN) { S.py = BYMIN; S.vy = Math.max(0, S.vy); }
+    if (S.py > BYMAX) { S.py = BYMAX; S.vy = Math.min(0, S.vy); }
+    // body pose follows velocity (bank, yaw, forward lean)
+    S.roll = -S.vx / LAT * 0.6; S.yaw = S.vx / LAT * 0.2; S.lean = 0.32 - S.vy / LAT * 0.3 + S.boost * 0.18;
+    S.fireCD -= dt;
+    if (c.fire && play && S.fireCD <= 0) { fire(); S.fireCD = 0.09; }
+    if (play) S.score = S.kills * 100 + Math.floor(S.pz / 10);
+  }
+  S.inv = Math.max(0, S.inv - dt); S.hurt = Math.max(0, S.hurt - dt * 2); S.shake = Math.max(0, S.shake - dt * 3);
+  S.muzzle[0] -= dt; S.muzzle[1] -= dt;
+
+  spawnAll();
+  const behind = cam.z - 5;
+  S.deco = S.deco.filter(b => b.z1 > behind);
+  S.obs = S.obs.filter(b => b.z1 > behind);
+
+  // obstacle collision
+  if (play && S.inv <= 0) for (const o of S.obs) if (hitBox(o, S.px, S.py, S.pz)) {
+    damage(25); S.inv = 1.0; sparks(S.px, S.py, S.pz + 1, 20, GL.orange); break;
+  }
+
+  // drones: sway, approach, shoot
+  const diff = Math.min(1, S.pz / 12000);
+  for (const d of S.drones) {
+    d.z -= 12 * dt; d.spin += dt * 14; d.hit -= dt;
+    d.x = clamp(d.bx + Math.sin(S.t * 1.3 + d.ph) * d.ax, -BX - 2, BX + 2);
+    d.y = d.by + Math.cos(S.t * 1.7 + d.ph) * d.ay;
+    d.cd -= dt;
+    const dz = d.z - S.pz;
+    if (play && dz > 45 && dz < 260 && d.cd <= 0) {
+      d.cd = rnd(1.6, 3.2) - diff;
+      const spd = 60, tt = dz / (spd + S.speed);
+      const tx = S.px + S.vx * tt * 0.5 - d.x, ty = S.py - 0.6 - d.y, tz = S.pz + S.speed * tt - d.z;
+      const l = Math.hypot(tx, ty, tz);
+      S.orbs.push({ x: d.x, y: d.y, z: d.z - 1, vx: tx / l * spd, vy: ty / l * spd, vz: tz / l * spd, life: 6 });
+    }
+    if (play && Math.abs(dz) < 2.5 && Math.hypot(d.x - S.px, d.y - (S.py - 0.6)) < 3) {
+      d.hp = 0; explode(d.x, d.y, d.z, 30, false); damage(20);
+    }
+  }
+  // player bullets: swept test along z
+  for (const b of S.bullets) {
+    b.prev = b.z; b.z += (S.speed + 260) * dt; b.life -= dt;
+    for (const d of S.drones) {
+      if (d.hp > 0 && d.z + 1.2 >= b.prev && d.z - 1.2 <= b.z && Math.hypot(b.x - d.x, b.y - d.y) < 2.4) {
+        b.life = 0; d.hp--; d.hit = 0.08; sparks(d.x, d.y, d.z - 1, 6, GL.cyan);
+        if (d.hp <= 0) { explode(d.x, d.y, d.z, 34, false); if (play) S.kills++; }
+        break;
+      }
+    }
+    if (b.life > 0) for (const o of S.obs) if (inBox(o, b.x, b.y, b.z)) { b.life = 0; sparks(b.x, b.y, o.z0, 4, GL.cyan); break; }
+  }
+  S.bullets = S.bullets.filter(b => b.life > 0 && b.z < S.pz + 520);
+  S.drones = S.drones.filter(d => d.hp > 0 && d.z > cam.z);
+  // enemy orbs
+  for (const b of S.orbs) {
+    b.x += b.vx * dt; b.y += b.vy * dt; b.z += b.vz * dt; b.life -= dt;
+    if (play && Math.hypot(b.x - S.px, b.y - (S.py - 0.6), b.z - S.pz) < 1.8) { b.life = 0; damage(10); sparks(b.x, b.y, b.z, 12, GL.red); }
+  }
+  S.orbs = S.orbs.filter(b => b.life > 0 && b.z > cam.z);
+  // particles & debris
+  for (const p of S.parts) { p.x += p.vx * dt; p.y += p.vy * dt; p.z += p.vz * dt; p.vx *= 0.96; p.vy *= 0.96; p.vz *= 0.96; p.life -= dt; }
+  S.parts = S.parts.filter(p => p.life > 0);
+  for (const p of S.debris) { p.x += p.vx * dt; p.y += p.vy * dt; p.z += p.vz * dt; p.vy -= 20 * dt; p.rx += p.wx * dt; p.ry += p.wy * dt; p.life -= dt; if (p.y < 0) { p.y = 0; p.vy *= -0.4; } }
+  S.debris = S.debris.filter(p => p.life > 0);
+  // speed lines while boosting
+  if (S.boost > 0.3) for (let i = 0; i < 3; i++)
+    S.lines.push({ x: cam.x + rnd(-22, 22), y: cam.y + rnd(-14, 14), z: S.pz + rnd(15, 70) });
+  S.lines = S.lines.filter(l => l.z > cam.z + 1);
+
+  // chase camera
+  const k = Math.min(1, dt * 5);
+  S.camBack += (11 + S.boost * 2.5 - S.camBack) * k;
+  cam.x += (S.px * 0.7 - cam.x) * k;
+  cam.y += (S.py * 0.8 + 3.6 - cam.y) * k;
+  cam.z = S.pz - S.camBack;
+  const fov = (66 + S.boost * 12) * Math.PI / 180;
+  F = H / (2 * Math.tan(fov / 2));
+  cp = Math.cos(cam.pitch); sp = Math.sin(cam.pitch);
+}
+
+/* ================= 渲染 ================= */
+function addGlow(arr, x, y, z, size, img, a) {
+  if (!proj(x, y, z)) return;
+  const s = size * F / PZ; if (s < 0.4) return;
+  arr.push({ x: PX, y: PY, s, img, a: a * (1 - fogT(PZ) * 0.85) });
+}
+const camDist = (x, y, z) => Math.hypot(x - cam.x, y - cam.y, z - cam.z);
+
+function addBoxItem(items, b) {
+  if (b.z1 < cam.z + NEAR || b.z0 > cam.z + FOG1 + 40) return;
+  const faces = [];
+  emitBox(faces, (b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2, (b.z0 + b.z1) / 2,
+          (b.x1 - b.x0) / 2, (b.y1 - b.y0) / 2, (b.z1 - b.z0) / 2, null, b.col, b.o);
+  if (!faces.length) return;
+  // painter depth = distance to the closest point of the box
+  const d = camDist(clamp(cam.x, b.x0, b.x1), clamp(cam.y, b.y0, b.y1), clamp(cam.z, b.z0, b.z1));
+  let g = null;
+  if (b.beacon && Math.sin(S.t * 4 + b.x0) > 0) { g = []; addGlow(g, (b.x0 + b.x1) / 2, b.y1 + 0.8, (b.z0 + b.z1) / 2, 3, GL.red, 0.9); }
+  items.push({ d, f: faces, g });
+}
+
+// Mech built from boxes: [cx,cy,cz, hx,hy,hz, color, emissive]
+const C_W = [210, 216, 228], C_B = [46, 96, 205], C_D = [58, 62, 78], C_G = [130, 136, 152], C_V = [90, 240, 255], C_R = [235, 90, 40];
+const MECH = [
+  [0, -1.55, -0.05, 0.75, 0.28, 0.45, C_D],                          // hip
+  [-0.45, -2.25, -0.25, 0.3, 0.55, 0.32, C_W], [0.45, -2.25, -0.25, 0.3, 0.55, 0.32, C_W],   // thighs
+  [-0.45, -3.15, -0.6, 0.27, 0.5, 0.32, C_B], [0.45, -3.15, -0.6, 0.27, 0.5, 0.32, C_B],     // shins
+  [-0.45, -3.7, -0.75, 0.3, 0.12, 0.48, C_D], [0.45, -3.7, -0.75, 0.3, 0.12, 0.48, C_D],     // feet
+  [0, -0.95, 0, 0.5, 0.32, 0.38, C_G],                               // waist
+  [0, 0, 0, 0.95, 0.72, 0.58, C_W],                                  // torso
+  [0, 0.12, 0.6, 0.62, 0.42, 0.06, C_B],                             // chest plate
+  [0, 0.28, 0.68, 0.22, 0.1, 0.03, C_V, 1],                          // chest core
+  [0, 1.05, 0.08, 0.32, 0.3, 0.36, C_W],                             // head
+  [0, 1.08, 0.45, 0.26, 0.08, 0.03, C_V, 1],                         // visor
+  [0, 1.48, -0.05, 0.05, 0.16, 0.26, C_R],                           // crest fin
+  [0, 0.15, -0.82, 0.78, 0.6, 0.28, C_D],                            // backpack
+  [-1.45, 0.45, -0.9, 0.7, 0.07, 0.28, C_B], [1.45, 0.45, -0.9, 0.7, 0.07, 0.28, C_B],       // back wings
+  [-0.45, -0.35, -1.15, 0.24, 0.36, 0.2, C_G], [0.45, -0.35, -1.15, 0.24, 0.36, 0.2, C_G],   // thrusters
+  [-1.3, 0.55, 0, 0.42, 0.36, 0.52, C_B], [1.3, 0.55, 0, 0.42, 0.36, 0.52, C_B],             // shoulders
+  [-1.3, -0.2, 0.05, 0.24, 0.42, 0.24, C_G], [1.3, -0.2, 0.05, 0.24, 0.42, 0.24, C_G],       // upper arms
+  [-1.3, -0.62, 0.55, 0.27, 0.27, 0.52, C_W], [1.3, -0.62, 0.55, 0.27, 0.27, 0.52, C_W],     // forearms
+  [-1.3, -0.62, 1.35, 0.11, 0.11, 0.42, C_D], [1.3, -0.62, 1.35, 0.11, 0.11, 0.42, C_D]      // gun barrels
+];
+function renderMech(items) {
+  if (S.dead) return;
+  if (S.inv > 0 && S.state === 'play' && Math.floor(S.t * 16) % 2 === 0) return;   // invulnerable blink
+  const M = mat(S.roll, S.lean, S.yaw);
+  const ox = S.px, oy = S.py + Math.sin(S.t * 3) * 0.12, oz = S.pz;
+  const W3 = (lx, ly, lz) => [ox + M[0] * lx + M[1] * ly + M[2] * lz, oy + M[3] * lx + M[4] * ly + M[5] * lz, oz + M[6] * lx + M[7] * ly + M[8] * lz];
+  const parts = MECH.map(p => { const w = W3(p[0], p[1], p[2]); return { p, w, d: camDist(w[0], w[1], w[2]) }; })
+                    .sort((a, b) => b.d - a.d);
+  const faces = [], g = [];
+  for (const q of parts) emitBox(faces, q.w[0], q.w[1], q.w[2], q.p[3], q.p[4], q.p[5], M, q.p[6], q.p[7] ? EMIS : null);
+  // thruster flames: chain of glows along nozzle direction, longer when boosting
+  const dl = Math.hypot(0.45, 1);
+  for (const s of [-1, 1]) {
+    const L = 1.5 + S.boost * 2.6 + Math.random() * 0.4;
+    for (let k = 0; k <= 6; k++) {
+      const u = k / 6, w = W3(s * 0.45, -0.72 - 0.45 / dl * L * u, -1.3 - 1 / dl * L * u);
+      addGlow(g, w[0], w[1], w[2], (1.0 - u * 0.65) * (1 + S.boost * 0.35) * rnd(0.85, 1.1), k < 2 ? GL.cyan : GL.orange, 1 - u * 0.6);
+    }
+    const ft = W3(s * 0.45, -3.85, -0.8); addGlow(g, ft[0], ft[1], ft[2], 0.7, GL.cyan, 0.7);
+    const wt = W3(s * 2.15, 0.45, -0.9); addGlow(g, wt[0], wt[1], wt[2], 0.45, s > 0 ? GL.cyan : GL.magenta, 0.9);
+    if (S.muzzle[s > 0 ? 1 : 0] > 0) { const mz = W3(s * 1.3, -0.62, 1.9); addGlow(g, mz[0], mz[1], mz[2], 1.6, GL.yellow, 1); }
+  }
+  items.push({ d: camDist(ox, oy, oz), f: faces, g });
+}
+function renderDrone(items, d) {
+  const dz = d.z - cam.z; if (dz < NEAR + 1 || dz > FOG1 + 20) return;
+  const faces = [], g = [];
+  const M1 = mat(0, 0, d.spin), M2 = mat(0, 0, d.spin + Math.PI / 2);
+  emitBox(faces, d.x, d.y + 0.05, d.z, 2.0, 0.08, 0.18, M1, [40, 42, 56], null);   // rotor arms
+  emitBox(faces, d.x, d.y + 0.05, d.z, 2.0, 0.08, 0.18, M2, [40, 42, 56], null);
+  emitBox(faces, d.x, d.y, d.z, 0.9, 0.45, 0.9, null, d.hit > 0 ? [255, 255, 255] : [78, 82, 102], null);  // body
+  emitBox(faces, d.x, d.y + 0.58, d.z, 0.5, 0.14, 0.5, null, [100, 105, 128], null);   // dome
+  emitBox(faces, d.x, d.y, d.z - 0.92, 0.5, 0.14, 0.04, null, [255, 60, 70], EMIS);     // eye strip
+  addGlow(g, d.x, d.y, d.z - 1, 1.8, GL.red, 0.9);
+  for (const a of [0, 1.5708, 3.1416, 4.7124])
+    addGlow(g, d.x + Math.cos(d.spin + a) * 2, d.y + 0.1, d.z - Math.sin(d.spin + a) * 2, 0.6, GL.magenta, 0.7);
+  items.push({ d: camDist(d.x, d.y, d.z), f: faces, g });
+}
+
+function drawItems(items) {
+  for (const it of items) {
+    if (it.f) for (const f of it.f) {
+      const p = f.p;
+      ctx.beginPath(); ctx.moveTo(p[0], p[1]);
+      for (let i = 2; i < p.length; i += 2) ctx.lineTo(p[i], p[i + 1]);
+      ctx.closePath();
+      ctx.fillStyle = f.c; ctx.fill();
+      ctx.lineWidth = f.e ? 1.5 : 1; ctx.strokeStyle = f.e || f.c; ctx.stroke();   // stroke hides seams
+      if (f.w) {
+        ctx.beginPath();
+        for (let i = 0; i < f.w.length; i += 4) { ctx.moveTo(f.w[i], f.w[i + 1]); ctx.lineTo(f.w[i + 2], f.w[i + 3]); }
+        ctx.strokeStyle = f.wc; ctx.lineWidth = f.ww; ctx.stroke();
+      }
+    }
+    if (it.l || it.g) {
+      ctx.globalCompositeOperation = 'lighter';
+      if (it.l) for (const l of it.l) {
+        ctx.strokeStyle = l.c; ctx.lineWidth = l.w;
+        ctx.beginPath(); ctx.moveTo(l.x1, l.y1); ctx.lineTo(l.x2, l.y2); ctx.stroke();
+      }
+      if (it.g) for (const q of it.g) { ctx.globalAlpha = q.a; ctx.drawImage(q.img, q.x - q.s, q.y - q.s, q.s * 2, q.s * 2); }
+      ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
+    }
+  }
+}
+
+function drawSky(hy) {
+  const g = ctx.createLinearGradient(0, hy - H * 0.9, 0, hy);
+  g.addColorStop(0, '#07061a'); g.addColorStop(0.55, '#2a1c4e'); g.addColorStop(1, `rgb(${FOGC})`);
+  ctx.fillStyle = g; ctx.fillRect(-W, -H, W * 3, hy + H + 2);
+  ctx.fillStyle = '#cfe0ff';
+  for (const s of STARS) { ctx.globalAlpha = 0.25 + 0.5 * Math.abs(Math.sin(S.t * 0.7 + s[0] * 40)); ctx.fillRect(s[0] * W * 1.4 - W * 0.2, hy - H * 0.95 + s[1] * H, s[2], s[2]); }
+  ctx.globalAlpha = 1;
+  // sun with halo
+  const sx = W / 2, sy = hy - H * 0.07, r = H * 0.14;
+  const halo = ctx.createRadialGradient(sx, sy, r * 0.5, sx, sy, r * 3.5);
+  halo.addColorStop(0, 'rgba(255,140,90,0.45)'); halo.addColorStop(1, 'rgba(255,90,140,0)');
+  ctx.fillStyle = halo; ctx.fillRect(sx - r * 3.5, sy - r * 3.5, r * 7, r * 7);
+  const disc = ctx.createLinearGradient(0, sy - r, 0, sy + r);
+  disc.addColorStop(0, '#ffe39a'); disc.addColorStop(1, '#ff5f8a');
+  ctx.fillStyle = disc; ctx.beginPath(); ctx.arc(sx, sy, r, 0, Math.PI * 2); ctx.fill();
+  // far skyline silhouette (slight parallax)
+  const sc = H / 800, off = (((cam.x * 2) % SKYW) + SKYW) % SKYW;
+  ctx.fillStyle = 'rgb(58,36,84)'; ctx.beginPath();
+  for (let rep = -1; rep * SKYW < W * 2; rep++)
+    for (const b of SKY) { const x = rep * SKYW + b[0] - off - W * 0.5; if (x > -W * 0.6 && x < W * 1.6) ctx.rect(x, hy - b[2] * sc, b[1] + 1, b[2] * sc + 2); }
+  ctx.fill();
+}
+function drawGround(hy) {
+  // depth-mapped gradient: screen offset below horizon ~ F*camY/dist
+  const span = F * cam.y / 20;
+  const g = ctx.createLinearGradient(0, hy, 0, hy + span);
+  g.addColorStop(0, `rgb(${FOGC})`); g.addColorStop(20 / FOG1, `rgb(${FOGC})`);
+  g.addColorStop(20 / 200, 'rgb(48,30,70)'); g.addColorStop(20 / 60, 'rgb(20,14,38)'); g.addColorStop(1, 'rgb(10,8,24)');
+  ctx.fillStyle = g; ctx.fillRect(-W, hy, W * 3, H * 3);
+  // scrolling grid, drawn in fog bands
+  const bands = [[2, 40, 0.6], [40, 110, 0.4], [110, 220, 0.22], [220, FOG1, 0.08]];
+  const x0 = Math.round(cam.x / 10) * 10 - 300;
+  ctx.lineWidth = 1;
+  for (const [a, b, al] of bands) {
+    ctx.strokeStyle = `rgba(90,200,255,${al})`; ctx.beginPath();
+    for (let x = x0; x <= x0 + 600; x += 10) {          // lines along z
+      if (!proj(x, 0, cam.z + a)) continue; const ax = PX, ay = PY;
+      if (!proj(x, 0, cam.z + b)) continue; ctx.moveTo(ax, ay); ctx.lineTo(PX, PY);
+    }
+    for (let z = Math.ceil((cam.z + a) / 10) * 10; z < cam.z + b; z += 10) {   // lines along x (scroll)
+      if (!proj(cam.x - 400, 0, z)) continue; const ax = PX, ay = PY;
+      if (!proj(cam.x + 400, 0, z)) continue; ctx.moveTo(ax, ay); ctx.lineTo(PX, PY);
+    }
+    ctx.stroke();
+    // corridor edge lines (magenta)
+    ctx.strokeStyle = `rgba(255,90,220,${al * 1.3})`; ctx.lineWidth = 2; ctx.beginPath();
+    for (const x of [-BX - 4, BX + 4]) {
+      if (!proj(x, 0, cam.z + a)) continue; const ax = PX, ay = PY;
+      if (!proj(x, 0, cam.z + b)) continue; ctx.moveTo(ax, ay); ctx.lineTo(PX, PY);
+    }
+    ctx.stroke(); ctx.lineWidth = 1;
+  }
+  // mech ground shadow (depth cue)
+  if (!S.dead && proj(S.px, 0, S.pz)) {
+    const rx = 2.4 * F / PZ, ry = rx * cam.y / Math.max(PZ, 1) * 0.9 + 1;
+    ctx.fillStyle = `rgba(0,0,0,${0.45 * (1 - S.py / 40)})`;
+    ctx.beginPath(); ctx.ellipse(PX, PY, rx, ry, 0, 0, Math.PI * 2); ctx.fill();
+  }
+}
+function drawCrosshair() {
+  if (S.state !== 'play' || !proj(S.px, S.py - 0.6, S.pz + 90)) return;
+  const x = PX, y = PY, r = 13;
+  ctx.strokeStyle = 'rgba(120,255,220,0.85)'; ctx.lineWidth = 1.5;
+  ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2);
+  ctx.moveTo(x - r - 8, y); ctx.lineTo(x - r + 4, y); ctx.moveTo(x + r - 4, y); ctx.lineTo(x + r + 8, y);
+  ctx.moveTo(x, y - r - 8); ctx.lineTo(x, y - r + 4); ctx.moveTo(x, y + r - 4); ctx.lineTo(x, y + r + 8);
+  ctx.stroke();
+}
+function bar(x, y, w, h, v, col) {
+  ctx.fillStyle = 'rgba(255,255,255,0.08)'; ctx.fillRect(x, y, w, h);
+  ctx.fillStyle = col; ctx.fillRect(x, y, w * v, h);
+  ctx.strokeStyle = 'rgba(160,220,255,0.5)'; ctx.lineWidth = 1; ctx.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1);
+}
+let fps = 60;
+function drawHUD() {
+  const x = 16, y = 16;
+  ctx.fillStyle = 'rgba(6,10,30,0.55)'; ctx.fillRect(x, y, 250, 118);
+  ctx.strokeStyle = 'rgba(120,210,255,0.45)'; ctx.strokeRect(x + 0.5, y + 0.5, 249, 117);
+  ctx.textBaseline = 'top';
+  ctx.font = '12px ui-monospace,Menlo,Consolas,monospace'; ctx.fillStyle = '#8fb8dd';
+  ctx.fillText('分数 SCORE', x + 12, y + 10);
+  ctx.font = 'bold 24px ui-monospace,Menlo,Consolas,monospace'; ctx.fillStyle = '#eaf6ff';
+  ctx.fillText(String(S.score).padStart(7, '0'), x + 110, y + 6);
+  ctx.font = '12px ui-monospace,Menlo,Consolas,monospace'; ctx.fillStyle = '#8fb8dd';
+  ctx.fillText('血量 HP', x + 12, y + 44);
+  const hp = S.hp / 100;
+  bar(x + 80, y + 43, 158, 13, hp, hp > 0.5 ? '#46e08a' : hp > 0.25 ? '#ffc040' : '#ff4a4a');
+  ctx.fillStyle = '#8fb8dd'; ctx.fillText('推进 BOOST', x + 12, y + 68);
+  bar(x + 80, y + 67, 158, 9, S.energy / 100, '#4cc8ff');
+  ctx.fillText('速度 SPEED', x + 12, y + 92);
+  ctx.font = 'bold 16px ui-monospace,Menlo,Consolas,monospace'; ctx.fillStyle = S.boost > 0.3 ? '#9fe8ff' : '#eaf6ff';
+  ctx.fillText(`${Math.round(S.speed * 12)} km/h`, x + 110, y + 89);
+  // top-right: fps & demo badge
+  ctx.font = '12px ui-monospace,Menlo,Consolas,monospace'; ctx.textAlign = 'right'; ctx.fillStyle = '#7f95b8';
+  ctx.fillText(`${Math.round(fps)} FPS`, W - 16, 16);
+  if (DEMO) { ctx.fillStyle = '#ffd27a'; ctx.font = 'bold 14px ui-monospace,Menlo,Consolas,monospace'; ctx.fillText('● AUTO DEMO', W - 16, 34); }
+  ctx.textAlign = 'left';
+}
+
+function render() {
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  ctx.lineJoin = 'round';
+  const hy = H / 2 - F * Math.tan(cam.pitch);                      // horizon line
+  const sx = (Math.random() - 0.5) * S.shake * 10, sy = (Math.random() - 0.5) * S.shake * 10;
+  ctx.save();
+  ctx.translate(W / 2 + sx, H / 2 + sy); ctx.rotate(-S.vx / LAT * 0.05); ctx.translate(-W / 2, -H / 2);  // camera roll + shake
+  drawSky(hy);
+  drawGround(hy);
+
+  // collect all 3D items and sort far -> near (painter's algorithm)
+  const items = [];
+  for (const b of S.deco) addBoxItem(items, b);
+  for (const b of S.obs) addBoxItem(items, b);
+  for (const d of S.drones) renderDrone(items, d);
+  renderMech(items);
+  for (const b of S.bullets) {
+    if (!proj(b.x, b.y, b.z)) continue; const x1 = PX, y1 = PY, z1 = PZ;
+    if (!proj(b.x, b.y, b.z - 5)) continue;
+    const g = []; addGlow(g, b.x, b.y, b.z, 0.9, GL.cyan, 1);
+    items.push({ d: z1, l: [{ x1, y1, x2: PX, y2: PY, c: `rgba(140,240,255,${1 - fogT(z1)})`, w: Math.max(1, 0.3 * F / z1) }], g });
+  }
+  for (const b of S.orbs) {
+    const g = []; addGlow(g, b.x, b.y, b.z, 1.6, GL.red, 1); addGlow(g, b.x, b.y, b.z, 0.6, GL.white, 1);
+    if (g.length) items.push({ d: camDist(b.x, b.y, b.z), g });
+  }
+  for (const p of S.parts) {
+    const g = []; addGlow(g, p.x, p.y, p.z, p.s * (0.5 + p.life / p.max), p.img, p.life / p.max);
+    if (g.length) items.push({ d: camDist(p.x, p.y, p.z), g });
+  }
+  for (const p of S.debris) {
+    const f = []; emitBox(f, p.x, p.y, p.z, p.s, p.s, p.s * 1.6, mat(p.rx, p.ry, 0), [90, 90, 105], null);
+    if (f.length) items.push({ d: camDist(p.x, p.y, p.z), f });
+  }
+  if (S.lines.length) {
+    const l = [];
+    for (const s of S.lines) {
+      if (!proj(s.x, s.y, s.z)) continue; const x1 = PX, y1 = PY;
+      if (!proj(s.x, s.y, s.z + 8)) continue;
+      l.push({ x1, y1, x2: PX, y2: PY, c: `rgba(200,230,255,${0.35 * S.boost})`, w: 1 });
+    }
+    items.push({ d: 0, l });
+  }
+  items.sort((a, b) => b.d - a.d);
+  drawItems(items);
+  drawCrosshair();
+  ctx.restore();
+
+  // screen-space overlays
+  ctx.drawImage(vignette, 0, 0, W, H);
+  if (S.hurt > 0) { ctx.fillStyle = `rgba(255,30,40,${S.hurt * 0.28})`; ctx.fillRect(0, 0, W, H); }
+  if (S.state !== 'title') drawHUD();
+}
+
+/* ================= 主循环 ================= */
+let last = performance.now();
+function frame(now) {
+  const raw = (now - last) / 1000; last = now;
+  const dt = Math.min(raw, 1 / 30);                   // clamp for tab switches / hitches
+  if (raw > 0) fps += (1 / raw - fps) * 0.05;
+  update(dt);
+  render();
+  requestAnimationFrame(frame);
+}
+if (DEMO) startGame(); else { reset('title'); showTitle(); }
+requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>

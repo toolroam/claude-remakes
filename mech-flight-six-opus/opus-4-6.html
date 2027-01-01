@@ -1,0 +1,888 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="UTF-8">
+<title>SKYFORGED - 天铸战翼</title>
+<style>
+*{margin:0;padding:0}
+body{background:#000;overflow:hidden;cursor:crosshair}
+canvas{display:block}
+</style>
+</head>
+<body>
+<canvas id="g"></canvas>
+<script>
+'use strict';
+
+// ========== Canvas Setup ==========
+const cv = document.getElementById('g'), cx = cv.getContext('2d');
+let W, H;
+function resize() { W = cv.width = innerWidth; H = cv.height = innerHeight; }
+resize();
+addEventListener('resize', resize);
+
+// ========== Constants ==========
+const FOCAL = 400;        // perspective focal length
+const CAM_H = 120;        // camera height above ground
+const HOR = 0.38;         // horizon line (fraction of screen)
+const GRID = 60;           // ground grid spacing
+const MAX_Z = 1500;       // max draw/spawn distance
+
+// ========== Utilities ==========
+const lerp = (a, b, t) => a + (b - a) * t;
+const clamp = (v, lo, hi) => v < lo ? lo : v > hi ? hi : v;
+const rand = (a, b) => a + Math.random() * (b - a);
+const randI = (a, b) => ~~rand(a, b);
+const rgba = (r, g, b, a) => `rgba(${~~r},${~~g},${~~b},${a})`;
+
+// distance-based fog blend toward dark blue
+function fog(r, g, b, z) {
+  const f = clamp(z / MAX_Z, 0, 1);
+  return rgba(lerp(r, 8, f), lerp(g, 12, f), lerp(b, 25, f), 1);
+}
+
+// ========== Pre-generated Stars ==========
+const stars = Array.from({length: 120}, () => ({
+  x: Math.random(), y: Math.random() * 0.4,
+  b: rand(0.3, 1), sp: rand(1, 4)
+}));
+
+// ========== Input ==========
+const K = {};
+const preventKeys = ['Space','ArrowUp','ArrowDown','ArrowLeft','ArrowRight','ShiftLeft','ShiftRight'];
+addEventListener('keydown', e => { K[e.code] = true; if (preventKeys.includes(e.code)) e.preventDefault(); });
+addEventListener('keyup', e => { K[e.code] = false; });
+
+// ========== Demo Mode ==========
+const DEMO = new URLSearchParams(location.search).has('demo');
+
+// ========== Game State ==========
+let state, gTime, score, diff;
+let pl, enemies, bullets, parts, obsts, bldgs;
+let spT, scrollZ, shX, shY, shT, deadTime;
+
+function initGame() {
+  gTime = 0; score = 0; scrollZ = 0; diff = 1; deadTime = 0;
+  shX = shY = shT = 0;
+  pl = {
+    x: 0, y: 120,          // world position (lateral, vertical)
+    hp: 100, maxHp: 100,
+    spd: 1,                 // speed multiplier (1 = normal, 1.8 = sprint)
+    fcd: 0,                 // fire cooldown
+    tx: 0, ty: 0,           // visual tilt
+    inv: 0,                 // invincibility timer
+    sprint: false
+  };
+  enemies = []; bullets = []; parts = []; obsts = []; bldgs = [];
+  spT = { e: 2, o: 3, b: 0 };
+
+  // pre-populate city buildings
+  for (let z = 100; z < MAX_Z; z += rand(40, 80)) spawnBldg(z);
+}
+
+function startGame() { initGame(); state = 'play'; }
+
+// ========== 3D Projection ==========
+function proj(wx, wy, wz) {
+  if (wz < 5) return null;
+  const s = FOCAL / wz;
+  return {
+    x: W / 2 + (wx - pl.x * 0.15) * s,  // subtle parallax
+    y: H * HOR + (CAM_H - wy) * s,
+    s: s
+  };
+}
+
+// ========== Entity Spawning ==========
+function spawnEnemy(z) {
+  const r = Math.random();
+  const type = r < 0.25 ? 'fast' : r < 0.55 ? 'strafe' : 'basic';
+  enemies.push({
+    x: rand(-200, 200), y: rand(60, 200),
+    z: z || rand(900, 1300),
+    type: type,
+    hp: type === 'fast' ? 15 : 30,
+    spd: type === 'fast' ? 180 : 120,
+    ph: rand(0, 6.28),
+    sa: type === 'strafe' ? rand(80, 150) : 0,
+    hit: 0
+  });
+}
+
+function spawnObst(z) {
+  obsts.push({
+    x: rand(-160, 160), y: rand(60, 180),
+    z: z || rand(900, 1300),
+    w: rand(50, 110), h: rand(35, 85)
+  });
+}
+
+function spawnBldg(z) {
+  const side = Math.random() < 0.5 ? -1 : 1;
+  const wins = [];
+  for (let i = 0, n = randI(4, 10); i < n; i++)
+    wins.push({ rx: rand(0.08, 0.88), ry: rand(0.08, 0.88), on: Math.random() < 0.6 });
+  bldgs.push({
+    x: side * rand(220, 480), z: z,
+    w: rand(60, 160), h: rand(100, 380), wins: wins
+  });
+}
+
+function addPart(x, y, z, c, life, vx, vy, vz, sz) {
+  if (parts.length >= 150) return;
+  parts.push({ x, y, z, c, life, ml: life, vx: vx || 0, vy: vy || 0, vz: vz || 0, sz: sz || 3 });
+}
+
+function explode(x, y, z, n, c1, c2) {
+  for (let i = 0; i < n; i++) {
+    const a = rand(0, 6.28), sp = rand(50, 200);
+    addPart(x, y, z, Math.random() < 0.5 ? c1 : c2, rand(0.3, 0.8),
+      Math.cos(a) * sp, rand(-50, 100), Math.sin(a) * sp * 0.3 + rand(-30, 30), rand(2, 5));
+  }
+}
+
+function shake(intensity) { shT = 0.3; shX = rand(-intensity, intensity); shY = rand(-intensity, intensity); }
+
+// ========== Demo AI ==========
+function demoAI() {
+  let mx = 0, my = 0, fire = false, sprint = false;
+
+  // find nearest enemy
+  let ne = null, nd = Infinity;
+  for (const e of enemies) if (e.z < nd && e.z > 20) { nd = e.z; ne = e; }
+
+  // find nearest obstacle
+  let no = null, nod = Infinity;
+  for (const o of obsts) if (o.z < nod && o.z > 30) { nod = o.z; no = o; }
+
+  // dodge obstacles
+  if (no && nod < 350) {
+    const dx = pl.x - no.x, dy = pl.y - no.y;
+    if (Math.abs(dx) < no.w * 0.7 + 40) mx = dx > 0 ? 1 : -1;
+    if (Math.abs(dy) < no.h * 0.7 + 40) my = dy > 0 ? 1 : -1;
+    sprint = nod < 160;
+  }
+
+  // dodge close enemies
+  for (const e of enemies) {
+    if (e.z < 120 && e.z > 20) {
+      if (Math.abs(pl.x - e.x) < 50) mx += (pl.x > e.x) ? 0.5 : -0.5;
+      if (Math.abs(pl.y - e.y) < 50) my += (pl.y > e.y) ? 0.5 : -0.5;
+    }
+  }
+
+  // aim at nearest enemy
+  if (ne) {
+    const dx = ne.x - pl.x;
+    if (Math.abs(dx) > 25) mx += dx > 0 ? 0.3 : -0.3;
+    fire = Math.abs(dx) < 65;
+  }
+
+  // stay roughly centered
+  if (pl.x > 200) mx -= 0.3;
+  if (pl.x < -200) mx += 0.3;
+  if (pl.y > 200) my -= 0.2;
+  if (pl.y < 70) my += 0.2;
+
+  return { mx: clamp(mx, -1, 1), my: clamp(my, -1, 1), fire, sprint };
+}
+
+// ========== Update ==========
+function update(dt) {
+  gTime += dt;
+  diff = 1 + gTime / 45;
+
+  // --- input ---
+  let mx, my, fire, sprint;
+  if (DEMO) {
+    const a = demoAI();
+    mx = a.mx; my = a.my; fire = a.fire; sprint = a.sprint;
+  } else {
+    mx = (K.KeyD || K.ArrowRight ? 1 : 0) - (K.KeyA || K.ArrowLeft ? 1 : 0);
+    my = (K.KeyW || K.ArrowUp ? 1 : 0) - (K.KeyS || K.ArrowDown ? 1 : 0);
+    fire = !!K.Space;
+    sprint = !!(K.ShiftLeft || K.ShiftRight);
+  }
+
+  // --- player movement ---
+  pl.x = clamp(pl.x + mx * 250 * dt, -280, 280);
+  pl.y = clamp(pl.y + my * 250 * dt, 40, 250);
+  pl.sprint = sprint;
+  pl.spd = sprint ? 1.8 : 1.0;
+  pl.tx = lerp(pl.tx, mx * 0.3, dt * 5);
+  pl.ty = lerp(pl.ty, my * 0.15, dt * 5);
+  if (pl.inv > 0) pl.inv -= dt;
+
+  // --- fire ---
+  pl.fcd -= dt;
+  if (fire && pl.fcd <= 0) {
+    pl.fcd = 0.1;
+    bullets.push({ x: pl.x - 16, y: pl.y + 10, z: 30, vz: 800 });
+    bullets.push({ x: pl.x + 16, y: pl.y + 10, z: 30, vz: 800 });
+    for (let i = 0; i < 2; i++) {
+      addPart(pl.x - 16, pl.y + 10, 28, '#0ef', 0.06, rand(-20, 20), rand(-20, 20), rand(10, 30), rand(2, 4));
+      addPart(pl.x + 16, pl.y + 10, 28, '#0ef', 0.06, rand(-20, 20), rand(-20, 20), rand(10, 30), rand(2, 4));
+    }
+  }
+
+  // --- world scroll ---
+  const ws = 300 * pl.spd;
+  scrollZ += ws * dt;
+
+  // --- enemies ---
+  for (let i = enemies.length - 1; i >= 0; i--) {
+    const e = enemies[i];
+    e.z -= ws * dt * 0.5 + e.spd * dt;
+    if (e.type === 'strafe') e.x += Math.sin(gTime * 2 + e.ph) * e.sa * dt;
+    if (e.hit > 0) e.hit -= dt;
+    if (e.z < -20 || e.hp <= 0) {
+      if (e.hp <= 0) {
+        score += e.type === 'fast' ? 150 : 100;
+        explode(e.x, e.y, Math.max(e.z, 10), 15, '#f60', '#fc0');
+        shake(5);
+      }
+      enemies.splice(i, 1);
+    }
+  }
+
+  // --- obstacles ---
+  for (let i = obsts.length - 1; i >= 0; i--) {
+    obsts[i].z -= ws * dt;
+    if (obsts[i].z < -50) obsts.splice(i, 1);
+  }
+
+  // --- buildings ---
+  for (let i = bldgs.length - 1; i >= 0; i--) {
+    bldgs[i].z -= ws * dt;
+    if (bldgs[i].z < -100) bldgs.splice(i, 1);
+  }
+
+  // --- bullets ---
+  for (let i = bullets.length - 1; i >= 0; i--) {
+    const b = bullets[i];
+    b.z += b.vz * dt;
+    if (b.z > MAX_Z || b.z < -10) { bullets.splice(i, 1); continue; }
+    // hit check against enemies
+    for (let j = enemies.length - 1; j >= 0; j--) {
+      const e = enemies[j];
+      if (Math.abs(b.x - e.x) < 30 && Math.abs(b.y - e.y) < 30 && Math.abs(b.z - e.z) < 40) {
+        e.hp -= 25;
+        e.hit = 0.1;
+        addPart(b.x, b.y, b.z, '#0cf', 0.15, rand(-40, 40), rand(-40, 40), 0, 3);
+        bullets.splice(i, 1);
+        break;
+      }
+    }
+  }
+
+  // --- player collisions ---
+  if (pl.inv <= 0) {
+    for (const e of enemies) {
+      if (e.z > 8 && e.z < 55 && Math.abs(e.x - pl.x) < 32 && Math.abs(e.y - pl.y) < 32) {
+        pl.hp -= 15; pl.inv = 1; e.hp = 0; shake(10);
+      }
+    }
+    for (const o of obsts) {
+      if (o.z > 8 && o.z < 55 && Math.abs(o.x - pl.x) < o.w / 2 + 18 && Math.abs(o.y - pl.y) < o.h / 2 + 18) {
+        pl.hp -= 20; pl.inv = 1; shake(12);
+        explode(pl.x, pl.y, 30, 10, '#f30', '#f80');
+      }
+    }
+  }
+
+  // --- death check ---
+  if (pl.hp <= 0) {
+    pl.hp = 0; state = 'dead'; deadTime = 0;
+    explode(pl.x, pl.y, 20, 30, '#f60', '#fc0');
+  }
+
+  // --- particles ---
+  for (let i = parts.length - 1; i >= 0; i--) {
+    const p = parts[i];
+    p.x += p.vx * dt; p.y += p.vy * dt; p.z += p.vz * dt - ws * dt * 0.3;
+    p.life -= dt;
+    if (p.life <= 0) parts.splice(i, 1);
+  }
+
+  // --- spawners ---
+  spT.e -= dt;
+  if (spT.e <= 0 && enemies.length < 15) { spawnEnemy(); spT.e = Math.max(0.4, 1.5 / diff); }
+  spT.o -= dt;
+  if (spT.o <= 0 && obsts.length < 10) { spawnObst(); spT.o = Math.max(0.8, 2.5 / diff); }
+  spT.b -= dt;
+  if (spT.b <= 0) { spawnBldg(rand(1200, MAX_Z)); spT.b = rand(0.3, 0.7); }
+
+  // --- thruster particles ---
+  const tf = Math.random();
+  addPart(
+    pl.x + rand(-8, 8), pl.y - 15, 15,
+    tf < 0.3 ? '#fff' : tf < 0.6 ? '#0cf' : '#06f',
+    rand(0.1, 0.25),
+    rand(-10, 10), rand(-40, -90), rand(-20, -50) * pl.spd,
+    rand(2, 3 + pl.spd * 2)
+  );
+
+  // --- screen shake decay ---
+  if (shT > 0) { shT -= dt; shX *= 0.9; shY *= 0.9; }
+  else { shX = shY = 0; }
+
+  // survival score
+  score += dt * 10 * diff;
+}
+
+// ========== Render: Sky ==========
+function drawSky() {
+  const hY = H * HOR;
+  const g = cx.createLinearGradient(0, 0, 0, hY);
+  g.addColorStop(0, '#020810');
+  g.addColorStop(0.5, '#071428');
+  g.addColorStop(1, '#0f2040');
+  cx.fillStyle = g;
+  cx.fillRect(0, 0, W, hY + 2);
+
+  // stars with twinkle
+  const t = gTime || 0;
+  for (const s of stars) {
+    const br = s.b * (0.6 + 0.4 * Math.sin(t * s.sp));
+    cx.fillStyle = rgba(200, 220, 255, br);
+    cx.fillRect(s.x * W, s.y * H, 1.5, 1.5);
+  }
+
+  // horizon atmospheric glow
+  const hg = cx.createRadialGradient(W / 2, hY, 0, W / 2, hY, W * 0.5);
+  hg.addColorStop(0, 'rgba(20,60,100,0.3)');
+  hg.addColorStop(1, 'rgba(0,0,0,0)');
+  cx.fillStyle = hg;
+  cx.fillRect(0, hY - H * 0.15, W, H * 0.25);
+}
+
+// ========== Render: Ground Grid ==========
+function drawGround() {
+  const hY = H * HOR;
+  const g = cx.createLinearGradient(0, hY, 0, H);
+  g.addColorStop(0, '#060e06');
+  g.addColorStop(1, '#0a160a');
+  cx.fillStyle = g;
+  cx.fillRect(0, hY, W, H - hY);
+
+  cx.lineWidth = 1;
+
+  // horizontal lines (scroll with world)
+  for (let i = 0; i < 40; i++) {
+    let z = i * GRID + (GRID - scrollZ % GRID);
+    if (z < 10) z += GRID;
+    const s = FOCAL / z;
+    const y = hY + CAM_H * s;
+    if (y > H || y < hY) continue;
+    cx.strokeStyle = rgba(0, 150, 130, clamp(1 - z / MAX_Z, 0.03, 0.35));
+    const hw = 600 * s;
+    cx.beginPath();
+    cx.moveTo(W / 2 - hw, y);
+    cx.lineTo(W / 2 + hw, y);
+    cx.stroke();
+  }
+
+  // vertical lines (converge to vanishing point)
+  const camOff = -pl.x * 0.15;
+  for (let i = -12; i <= 12; i++) {
+    const wx = i * GRID;
+    const z1 = 30, z2 = 1200;
+    const s1 = FOCAL / z1, s2 = FOCAL / z2;
+    const x1 = W / 2 + (wx + camOff) * s1;
+    const y1 = hY + CAM_H * s1;
+    const x2 = W / 2 + (wx + camOff) * s2;
+    const y2 = hY + CAM_H * s2;
+    cx.strokeStyle = rgba(0, 150, 130, 0.12);
+    cx.beginPath();
+    cx.moveTo(x1, Math.min(y1, H));
+    cx.lineTo(x2, Math.max(y2, hY));
+    cx.stroke();
+  }
+}
+
+// ========== Render: Building ==========
+function drawBldg(b) {
+  const p = proj(b.x, 0, b.z);
+  const pT = proj(b.x, b.h, b.z);
+  if (!p || !pT) return;
+
+  const bw = b.w * p.s;
+  const bh = p.y - pT.y;
+  if (bw < 1 || bh < 1) return;
+
+  const bx = p.x - bw / 2;
+  const by = pT.y;
+  const f = clamp(b.z / MAX_Z, 0, 1);
+
+  // body
+  cx.fillStyle = fog(40, 42, 58, b.z);
+  cx.fillRect(bx, by, bw, bh);
+
+  // edge highlights
+  if (f < 0.85) {
+    cx.fillStyle = rgba(60, 65, 82, (1 - f) * 0.5);
+    cx.fillRect(bx, by, 2, bh);
+    cx.fillRect(bx + bw - 2, by, 2, bh);
+  }
+
+  // lit windows
+  if (f < 0.7 && bw > 6) {
+    const ws = Math.max(2, 4 * p.s * 50);
+    for (const w of b.wins) {
+      if (!w.on) continue;
+      cx.fillStyle = rgba(255, 200, 100, (1 - f) * 0.55);
+      cx.fillRect(bx + w.rx * (bw - ws), by + w.ry * (bh - ws), ws, ws * 0.6);
+    }
+  }
+}
+
+// ========== Render: Enemy Drone ==========
+function drawEnemy(e) {
+  const p = proj(e.x, e.y, e.z);
+  if (!p || p.s < 0.005) return;
+  const s = p.s * 50;
+  if (s < 1) return;
+  const t = gTime || 0;
+
+  cx.save();
+  cx.translate(p.x, p.y);
+
+  // flash white on hit
+  const br = e.hit > 0 ? 255 : 180;
+  const bg = e.hit > 0 ? 255 : 50;
+  const bb = e.hit > 0 ? 255 : 50;
+  cx.fillStyle = fog(br, bg, bb, e.z);
+
+  if (e.type === 'basic') {
+    cx.beginPath();
+    for (let i = 0; i < 6; i++) {
+      const a = i * Math.PI / 3 + t * 2;
+      const px = Math.cos(a) * s, py = Math.sin(a) * s * 0.6;
+      i === 0 ? cx.moveTo(px, py) : cx.lineTo(px, py);
+    }
+    cx.closePath(); cx.fill();
+  } else if (e.type === 'strafe') {
+    cx.beginPath();
+    cx.moveTo(0, -s); cx.lineTo(s * 0.8, 0);
+    cx.lineTo(0, s); cx.lineTo(-s * 0.8, 0);
+    cx.closePath(); cx.fill();
+  } else {
+    cx.beginPath();
+    cx.moveTo(0, -s * 0.8); cx.lineTo(s * 0.6, s * 0.5); cx.lineTo(-s * 0.6, s * 0.5);
+    cx.closePath(); cx.fill();
+  }
+
+  // sensor eye
+  cx.fillStyle = fog(255, 150, 0, e.z);
+  cx.beginPath();
+  cx.arc(0, 0, s * 0.25, 0, Math.PI * 2);
+  cx.fill();
+
+  cx.restore();
+}
+
+// ========== Render: Obstacle ==========
+function drawObst(o) {
+  const p = proj(o.x, o.y, o.z);
+  if (!p || p.s < 0.005) return;
+  const w = o.w * p.s, h = o.h * p.s;
+  if (w < 1 || h < 1) return;
+  const f = clamp(o.z / MAX_Z, 0, 1);
+
+  cx.fillStyle = fog(180, 55, 55, o.z);
+  cx.fillRect(p.x - w / 2, p.y - h / 2, w, h);
+
+  if (f < 0.75) {
+    cx.strokeStyle = rgba(255, 100, 100, (1 - f) * 0.6);
+    cx.lineWidth = Math.max(1, 2 * p.s * 30);
+    cx.strokeRect(p.x - w / 2, p.y - h / 2, w, h);
+  }
+  if (f < 0.55 && w > 10) {
+    cx.strokeStyle = rgba(255, 200, 50, (1 - f) * 0.35);
+    cx.lineWidth = Math.max(1, p.s * 20);
+    cx.beginPath();
+    cx.moveTo(p.x - w / 2, p.y - h / 2); cx.lineTo(p.x + w / 2, p.y + h / 2);
+    cx.moveTo(p.x + w / 2, p.y - h / 2); cx.lineTo(p.x - w / 2, p.y + h / 2);
+    cx.stroke();
+  }
+}
+
+// ========== Render: Bullet ==========
+function drawBullet(b) {
+  const p = proj(b.x, b.y, b.z);
+  if (!p) return;
+  const s = Math.max(2, p.s * 50);
+
+  cx.fillStyle = 'rgba(0,180,255,0.2)';
+  cx.fillRect(p.x - s * 0.5, p.y - s * 1.5, s, s * 3);
+  cx.fillStyle = '#0ef';
+  cx.fillRect(p.x - s * 0.2, p.y - s, s * 0.4, s * 2);
+  cx.fillStyle = '#fff';
+  cx.fillRect(p.x - s * 0.1, p.y - s * 0.4, s * 0.2, s * 0.8);
+}
+
+// ========== Render: Particle ==========
+function drawPart(p) {
+  const pr = proj(p.x, p.y, p.z);
+  if (!pr) return;
+  const s = Math.max(1, p.sz * pr.s * 30);
+  const a = clamp(p.life / p.ml, 0, 1);
+  cx.globalAlpha = a;
+  cx.fillStyle = p.c;
+  cx.fillRect(pr.x - s / 2, pr.y - s / 2, s, s);
+  cx.globalAlpha = 1;
+}
+
+// ========== Render: Thruster Flame ==========
+function drawFlame(x, y, s, t, spd) {
+  const len = (22 + Math.sin(t * 20) * 6 + spd * 12) * s;
+  const w = 6 * s;
+  // outer glow
+  cx.fillStyle = 'rgba(0,50,200,0.22)';
+  cx.beginPath(); cx.moveTo(x - w * 1.6, y); cx.lineTo(x, y + len * 1.3); cx.lineTo(x + w * 1.6, y); cx.fill();
+  // mid
+  cx.fillStyle = 'rgba(0,180,255,0.45)';
+  cx.beginPath(); cx.moveTo(x - w, y); cx.lineTo(x, y + len); cx.lineTo(x + w, y); cx.fill();
+  // core
+  cx.fillStyle = 'rgba(200,240,255,0.8)';
+  cx.beginPath(); cx.moveTo(x - w * 0.4, y); cx.lineTo(x, y + len * 0.55); cx.lineTo(x + w * 0.4, y); cx.fill();
+}
+
+// ========== Render: Mecha ==========
+function drawMecha() {
+  if (state !== 'play') return;
+  if (pl.inv > 0 && Math.sin(pl.inv * 20) > 0) return; // invincibility flash
+
+  const mx = W / 2 + pl.x * 0.7;
+  const my = H * 0.72 - (pl.y - 120) * 0.5;
+  const s = H / 480;       // scale relative to screen
+  const t = gTime;
+
+  cx.save();
+  cx.translate(mx, my);
+  cx.rotate(pl.tx * 0.3);  // tilt on lateral movement
+
+  // ---- THRUSTER FLAMES (behind everything) ----
+  drawFlame(-10 * s, 22 * s, s, t, pl.spd);
+  drawFlame(10 * s, 22 * s, s, t + 0.5, pl.spd);
+  drawFlame(-7 * s, 40 * s, s * 0.25, t + 0.2, pl.spd);
+  drawFlame(7 * s, 40 * s, s * 0.25, t + 0.7, pl.spd);
+
+  // ---- LEGS (folded back for flight) ----
+  // left
+  cx.save();
+  cx.translate(-8 * s, 18 * s);
+  cx.rotate(0.15);
+  cx.fillStyle = '#3a4555';
+  cx.fillRect(-5 * s, 0, 10 * s, 14 * s);
+  cx.fillStyle = '#2a3545';
+  cx.fillRect(-6 * s, 11 * s, 12 * s, 5 * s);
+  cx.translate(0, 14 * s);
+  cx.rotate(0.35);
+  cx.fillStyle = '#3a4555';
+  cx.fillRect(-4 * s, 0, 8 * s, 13 * s);
+  cx.restore();
+  // right
+  cx.save();
+  cx.translate(8 * s, 18 * s);
+  cx.rotate(-0.15);
+  cx.fillStyle = '#3a4555';
+  cx.fillRect(-5 * s, 0, 10 * s, 14 * s);
+  cx.fillStyle = '#2a3545';
+  cx.fillRect(-6 * s, 11 * s, 12 * s, 5 * s);
+  cx.translate(0, 14 * s);
+  cx.rotate(-0.35);
+  cx.fillStyle = '#3a4555';
+  cx.fillRect(-4 * s, 0, 8 * s, 13 * s);
+  cx.restore();
+
+  // ---- BACK THRUSTER HOUSINGS ----
+  cx.fillStyle = '#2a3040';
+  cx.fillRect(-15 * s, 8 * s, 11 * s, 14 * s);
+  cx.fillRect(4 * s, 8 * s, 11 * s, 14 * s);
+  cx.fillStyle = 'rgba(0,187,255,0.25)';
+  cx.fillRect(-14 * s, 10 * s, 9 * s, 2 * s);
+  cx.fillRect(5 * s, 10 * s, 9 * s, 2 * s);
+
+  // ---- ARMS WITH WEAPONS ----
+  // left arm
+  cx.save();
+  cx.translate(-21 * s, -6 * s);
+  cx.rotate(-0.1 + Math.sin(t * 2) * 0.03);
+  cx.fillStyle = '#3a4555';
+  cx.fillRect(-4 * s, -2 * s, 8 * s, 20 * s);
+  cx.fillStyle = '#2a3545';
+  cx.fillRect(-3 * s, 15 * s, 6 * s, 14 * s);
+  cx.fillStyle = '#1a2535';
+  cx.fillRect(-2 * s, 27 * s, 4 * s, 10 * s);
+  cx.fillStyle = 'rgba(0,187,255,0.3)';
+  cx.fillRect(-3 * s, 35 * s, 6 * s, 3 * s);
+  cx.restore();
+  // right arm
+  cx.save();
+  cx.translate(21 * s, -6 * s);
+  cx.rotate(0.1 - Math.sin(t * 2) * 0.03);
+  cx.fillStyle = '#3a4555';
+  cx.fillRect(-4 * s, -2 * s, 8 * s, 20 * s);
+  cx.fillStyle = '#2a3545';
+  cx.fillRect(-3 * s, 15 * s, 6 * s, 14 * s);
+  cx.fillStyle = '#1a2535';
+  cx.fillRect(-2 * s, 27 * s, 4 * s, 10 * s);
+  cx.fillStyle = 'rgba(0,187,255,0.3)';
+  cx.fillRect(-3 * s, 35 * s, 6 * s, 3 * s);
+  cx.restore();
+
+  // ---- TORSO (trapezoidal back plate) ----
+  cx.fillStyle = '#4a5565';
+  cx.beginPath();
+  cx.moveTo(-18 * s, -16 * s);
+  cx.lineTo(18 * s, -16 * s);
+  cx.lineTo(14 * s, 18 * s);
+  cx.lineTo(-14 * s, 18 * s);
+  cx.closePath();
+  cx.fill();
+  // back plate panel
+  cx.fillStyle = '#3a4555';
+  cx.fillRect(-13 * s, -13 * s, 26 * s, 22 * s);
+  // spine line
+  cx.fillStyle = '#2a3545';
+  cx.fillRect(-2 * s, -11 * s, 4 * s, 26 * s);
+  // reactor glow
+  cx.fillStyle = '#0bf';
+  cx.beginPath(); cx.arc(0, 2 * s, 4 * s, 0, Math.PI * 2); cx.fill();
+  cx.fillStyle = 'rgba(0,187,255,0.15)';
+  cx.beginPath(); cx.arc(0, 2 * s, 9 * s, 0, Math.PI * 2); cx.fill();
+
+  // ---- SHOULDER ARMOR ----
+  cx.fillStyle = '#5a6575';
+  // left
+  cx.beginPath();
+  cx.moveTo(-18 * s, -16 * s); cx.lineTo(-29 * s, -19 * s);
+  cx.lineTo(-27 * s, -6 * s); cx.lineTo(-18 * s, -5 * s);
+  cx.closePath(); cx.fill();
+  // right
+  cx.beginPath();
+  cx.moveTo(18 * s, -16 * s); cx.lineTo(29 * s, -19 * s);
+  cx.lineTo(27 * s, -6 * s); cx.lineTo(18 * s, -5 * s);
+  cx.closePath(); cx.fill();
+  // accent stripes
+  cx.strokeStyle = '#0bf';
+  cx.lineWidth = 1.5;
+  cx.beginPath();
+  cx.moveTo(-18 * s, -15 * s); cx.lineTo(-27 * s, -17 * s);
+  cx.moveTo(18 * s, -15 * s); cx.lineTo(27 * s, -17 * s);
+  cx.stroke();
+
+  // ---- HEAD (back of helmet) ----
+  cx.fillStyle = '#5a6575';
+  cx.beginPath();
+  cx.moveTo(-7 * s, -25 * s); cx.lineTo(7 * s, -25 * s);
+  cx.lineTo(6 * s, -17 * s); cx.lineTo(-6 * s, -17 * s);
+  cx.closePath(); cx.fill();
+  cx.fillStyle = '#4a5565';
+  cx.fillRect(-5 * s, -23 * s, 10 * s, 4 * s);
+  // antenna
+  cx.fillStyle = '#0bf';
+  cx.fillRect(-1 * s, -29 * s, 2 * s, 5 * s);
+
+  cx.restore();
+}
+
+// ========== Render: Speed Lines ==========
+function drawSpeedLines() {
+  if (!pl.sprint || state !== 'play') return;
+  cx.strokeStyle = 'rgba(100,180,255,0.12)';
+  cx.lineWidth = 1;
+  for (let i = 0; i < 14; i++) {
+    const x = Math.random() * W;
+    const y = Math.random() * H;
+    cx.beginPath();
+    cx.moveTo(x, y);
+    cx.lineTo(x - 15 - Math.random() * 25, y + 35 + Math.random() * 40);
+    cx.stroke();
+  }
+}
+
+// ========== Render: HUD ==========
+function drawHUD() {
+  if (state === 'title') return;
+  cx.textAlign = 'left';
+
+  // score
+  cx.font = 'bold 20px monospace';
+  cx.fillStyle = '#0bf';
+  cx.fillText('SCORE: ' + (score | 0), 20, 35);
+
+  // HP bar
+  cx.fillStyle = '#222';
+  cx.fillRect(20, 48, 200, 14);
+  const hf = pl.hp / pl.maxHp;
+  cx.fillStyle = hf > 0.5 ? '#0c6' : hf > 0.25 ? '#cc0' : '#c30';
+  cx.fillRect(20, 48, 200 * hf, 14);
+  cx.strokeStyle = 'rgba(0,187,255,0.3)';
+  cx.lineWidth = 1;
+  cx.strokeRect(20, 48, 200, 14);
+  cx.fillStyle = '#ccc';
+  cx.font = '10px monospace';
+  cx.fillText('HP ' + Math.ceil(pl.hp) + '/' + pl.maxHp, 25, 59);
+
+  // speed
+  cx.fillStyle = '#0bf';
+  cx.font = 'bold 14px monospace';
+  cx.fillText('SPD: ' + (pl.spd * 100 | 0) + '%', 20, 82);
+
+  // difficulty wave
+  cx.fillStyle = '#668';
+  cx.font = '12px monospace';
+  cx.fillText('WAVE ' + Math.ceil(diff), 20, 100);
+
+  // demo indicator
+  if (DEMO) {
+    cx.fillStyle = '#f80';
+    cx.font = 'bold 16px monospace';
+    cx.textAlign = 'center';
+    cx.fillText('[ AUTO DEMO ]', W / 2, 30);
+  }
+}
+
+// ========== Render: Title Screen ==========
+function drawTitle() {
+  cx.fillStyle = 'rgba(0,0,0,0.5)';
+  cx.fillRect(0, 0, W, H);
+
+  cx.textAlign = 'center';
+
+  cx.font = 'bold ' + Math.min(56, W / 16) + 'px monospace';
+  cx.fillStyle = '#0bf';
+  cx.fillText('SKYFORGED', W / 2, H * 0.26);
+  cx.font = Math.min(22, W / 38) + 'px monospace';
+  cx.fillStyle = '#68a';
+  cx.fillText('\u5929 \u94F8 \u6218 \u7FFC', W / 2, H * 0.26 + 38);
+
+  cx.font = Math.min(15, W / 56) + 'px monospace';
+  cx.fillStyle = '#578';
+  const lines = [
+    'WASD / \u65B9\u5411\u952E \u2014 \u79FB\u52A8',
+    'SPACE \u2014 \u5C04\u51FB',
+    'SHIFT \u2014 \u51B2\u523A',
+    '',
+    '\u51FB\u843D\u654C\u673A\u5F97\u5206\uFF0C\u649E\u51FB\u6263\u8840',
+    '\u8840\u91CF\u5F52\u96F6\u5219\u5931\u8D25\uFF0CR \u91CD\u5F00',
+    '',
+  ];
+  lines.forEach((l, i) => cx.fillText(l, W / 2, H * 0.42 + i * 28));
+
+  if (Math.sin((gTime || 0) * 3) > -0.3) {
+    cx.font = 'bold ' + Math.min(20, W / 44) + 'px monospace';
+    cx.fillStyle = '#0bf';
+    cx.fillText('\u6309 SPACE \u6216 ENTER \u5F00\u59CB', W / 2, H * 0.8);
+  }
+}
+
+// ========== Render: Game Over ==========
+function drawGameOver() {
+  cx.fillStyle = 'rgba(0,0,0,0.6)';
+  cx.fillRect(0, 0, W, H);
+
+  cx.textAlign = 'center';
+  cx.font = 'bold ' + Math.min(52, W / 18) + 'px monospace';
+  cx.fillStyle = '#f33';
+  cx.fillText('GAME OVER', W / 2, H * 0.38);
+
+  cx.font = 'bold ' + Math.min(28, W / 30) + 'px monospace';
+  cx.fillStyle = '#0bf';
+  cx.fillText('SCORE: ' + (score | 0), W / 2, H * 0.48);
+
+  cx.font = Math.min(16, W / 54) + 'px monospace';
+  cx.fillStyle = '#578';
+  cx.fillText(DEMO ? '\u81EA\u52A8\u91CD\u65B0\u5F00\u59CB...' : '\u6309 R \u91CD\u65B0\u5F00\u59CB', W / 2, H * 0.58);
+}
+
+// ========== Render: Vignette ==========
+function drawVignette() {
+  const g = cx.createRadialGradient(W / 2, H / 2, W * 0.3, W / 2, H / 2, W * 0.75);
+  g.addColorStop(0, 'rgba(0,0,0,0)');
+  g.addColorStop(1, 'rgba(0,0,0,0.35)');
+  cx.fillStyle = g;
+  cx.fillRect(0, 0, W, H);
+}
+
+// ========== Main Render ==========
+function render() {
+  cx.save();
+  if (shT > 0) cx.translate(shX, shY);
+
+  drawSky();
+  drawGround();
+
+  // depth-sort all world objects (far to near)
+  const objs = [];
+  for (const b of bldgs) objs.push({ t: 0, o: b, z: b.z });
+  for (const e of enemies) objs.push({ t: 1, o: e, z: e.z });
+  for (const o of obsts) objs.push({ t: 2, o: o, z: o.z });
+  for (const b of bullets) objs.push({ t: 3, o: b, z: b.z });
+  for (const p of parts) objs.push({ t: 4, o: p, z: p.z });
+  objs.sort((a, b) => b.z - a.z);
+
+  const drawFns = [drawBldg, drawEnemy, drawObst, drawBullet, drawPart];
+  for (const wo of objs) drawFns[wo.t](wo.o);
+
+  drawMecha();
+  drawSpeedLines();
+  drawVignette();
+  drawHUD();
+
+  if (state === 'title') drawTitle();
+  if (state === 'dead') drawGameOver();
+
+  cx.restore();
+}
+
+// ========== Game Loop ==========
+let lastTs = 0;
+function loop(ts) {
+  const dt = Math.min((ts - lastTs) / 1000, 0.05);
+  lastTs = ts;
+
+  switch (state) {
+    case 'title':
+      gTime = (gTime || 0) + dt;
+      // animate background
+      scrollZ += 200 * dt;
+      for (let i = bldgs.length - 1; i >= 0; i--) {
+        bldgs[i].z -= 200 * dt;
+        if (bldgs[i].z < -100) { bldgs.splice(i, 1); spawnBldg(rand(1200, MAX_Z)); }
+      }
+      if (K.Space || K.Enter) startGame();
+      break;
+
+    case 'play':
+      update(dt);
+      break;
+
+    case 'dead':
+      gTime += dt;
+      deadTime += dt;
+      scrollZ += 50 * dt;
+      for (let i = parts.length - 1; i >= 0; i--) {
+        const p = parts[i];
+        p.x += p.vx * dt; p.y += p.vy * dt; p.z += p.vz * dt;
+        p.life -= dt;
+        if (p.life <= 0) parts.splice(i, 1);
+      }
+      if (K.KeyR) startGame();
+      if (DEMO && deadTime > 3) startGame();
+      break;
+  }
+
+  render();
+  requestAnimationFrame(loop);
+}
+
+// ========== Init ==========
+initGame();
+state = DEMO ? 'play' : 'title';
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>

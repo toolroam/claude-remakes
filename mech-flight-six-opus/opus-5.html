@@ -1,0 +1,809 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<title>峡谷机甲 · 低空突进</title>
+<style>
+  html,body{margin:0;padding:0;height:100%;background:#05070f;overflow:hidden;}
+  canvas{display:block;width:100vw;height:100vh;cursor:crosshair;}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+"use strict";
+/* =========================================================================
+   峡谷机甲 · 低空突进  —— 单文件第三人称机甲飞行射击
+   纯原生 JS + Canvas2D，自建 3D 管线（透视投影 + 画家算法 + 近裁剪 + 雾效）
+   所有坐标均在「玩家参照系」下：玩家恒在 (px, py, 0)，世界以飞行速度向后流动
+   ========================================================================= */
+
+/* ------------------------------ 画布与投影 ------------------------------ */
+const cvs = document.getElementById('c');
+const ctx = cvs.getContext('2d', { alpha: false });
+let W = 0, H = 0, DPR = 1, FOV = 600, skyGrad = null, groundGrad = null;
+
+function resize() {
+  DPR = Math.min(window.devicePixelRatio || 1, 2);
+  W = Math.max(320, Math.floor(window.innerWidth));
+  H = Math.max(240, Math.floor(window.innerHeight));
+  cvs.width = Math.floor(W * DPR);
+  cvs.height = Math.floor(H * DPR);
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  FOV = Math.max(430, H * 0.95);          // 焦距：越大视野越窄、纵深压缩越强
+  skyGrad = groundGrad = null;            // 渐变需按新尺寸重建
+}
+window.addEventListener('resize', resize);
+
+/* 摄像机：固定朝 +z 方向看（无俯仰），所以地平线恒在屏幕中线 */
+const cam = { x: 0, y: 3, z: -16 };
+const NEAR = 0.7;                          // 近裁剪面
+
+/* 雾 / 光照参数 */
+const FOG = [182, 126, 96];                // 黄昏地平线雾色
+const FOG_START = 55, FOG_END = 250;
+const LX = -0.45, LY = 0.76, LZ = -0.47;   // 主光方向（已近似归一化）
+
+const clamp = (v, a, b) => v < a ? a : (v > b ? b : v);
+const rand = (a, b) => a + Math.random() * (b - a);
+
+/* ---------------------------- 多边形缓冲池 ------------------------------ */
+/* 每帧把所有面压进池子，排序后统一绘制；复用对象避免 GC 抖动 */
+const POOL = [];
+let polyCount = 0;
+const ORDER = [];
+function getPoly() {
+  let p = POOL[polyCount];
+  if (!p) { p = { sx: new Float32Array(8), sy: new Float32Array(8), n: 0, depth: 0, color: '#000' }; POOL[polyCount] = p; }
+  polyCount++;
+  return p;
+}
+
+/* 近裁剪用的临时数组 */
+const CXa = [], CYa = [], CZa = [], OXa = [], OYa = [], OZa = [];
+
+/* 把一个世界空间多边形压入缓冲（含近裁剪、投影、屏幕外剔除） */
+function pushPoly(n, xs, ys, zs, color) {
+  for (let i = 0; i < n; i++) { CXa[i] = xs[i] - cam.x; CYa[i] = ys[i] - cam.y; CZa[i] = zs[i] - cam.z; }
+  // Sutherland-Hodgman：只裁 z >= NEAR 半空间
+  let m = 0;
+  for (let i = 0; i < n; i++) {
+    const j = (i + 1) % n;
+    const zi = CZa[i], zj = CZa[j];
+    const ini = zi >= NEAR, inj = zj >= NEAR;
+    if (ini) { OXa[m] = CXa[i]; OYa[m] = CYa[i]; OZa[m] = zi; m++; }
+    if (ini !== inj) {
+      const t = (NEAR - zi) / (zj - zi);
+      OXa[m] = CXa[i] + (CXa[j] - CXa[i]) * t;
+      OYa[m] = CYa[i] + (CYa[j] - CYa[i]) * t;
+      OZa[m] = NEAR; m++;
+    }
+  }
+  if (m < 3) return;
+  const p = getPoly();
+  let depth = 0, minx = 1e9, maxx = -1e9, miny = 1e9, maxy = -1e9;
+  for (let i = 0; i < m; i++) {
+    const f = FOV / OZa[i];
+    const X = W * 0.5 + OXa[i] * f, Y = H * 0.5 - OYa[i] * f;
+    p.sx[i] = X; p.sy[i] = Y; depth += OZa[i];
+    if (X < minx) minx = X; if (X > maxx) maxx = X;
+    if (Y < miny) miny = Y; if (Y > maxy) maxy = Y;
+  }
+  if (maxx < -4 || minx > W + 4 || maxy < -4 || miny > H + 4) { polyCount--; return; }  // 屏幕外丢弃
+  p.n = m; p.depth = depth / m; p.color = color;
+}
+
+/* 面光照 + 雾混合 -> css 颜色（自发光面会超过 1，所以必须钳位） */
+const byte = v => v < 0 ? 0 : (v > 255 ? 255 : v | 0);
+function shade(base, ndl, dz) {
+  const s = 0.30 + 0.70 * (ndl > 0 ? ndl : 0);
+  let t = (dz - FOG_START) / (FOG_END - FOG_START);
+  t = t < 0 ? 0 : (t > 1 ? 1 : t); t *= t * 0.9;
+  const r = base[0] * s, g = base[1] * s, b = base[2] * s;
+  return 'rgb(' + byte(r + (FOG[0] - r) * t) + ',' + byte(g + (FOG[1] - g) * t) + ',' + byte(b + (FOG[2] - b) * t) + ')';
+}
+
+/* ------------------------------ 立方体绘制 ------------------------------ */
+const FACES = [
+  [0, 2, 6, 4], [1, 5, 7, 3], [0, 4, 5, 1], [2, 3, 7, 6], [0, 1, 3, 2], [4, 6, 7, 5]
+];
+const FNRM = [[-1, 0, 0], [1, 0, 0], [0, -1, 0], [0, 1, 0], [0, 0, -1], [0, 0, 1]];
+const VX = new Float64Array(8), VY = new Float64Array(8), VZ = new Float64Array(8);
+const fxs = [0, 0, 0, 0], fys = [0, 0, 0, 0], fzs = [0, 0, 0, 0];
+const _nv = [0, 0, 0], _tv = [0, 0, 0];
+
+/* xf: 可选的线性变换（机甲的旋转），签名 xf(x,y,z,out) */
+function pushBox(cx, cy, cz, hx, hy, hz, base, xf, emissive) {
+  for (let i = 0; i < 8; i++) {
+    let ox = (i & 1) ? hx : -hx, oy = (i & 2) ? hy : -hy, oz = (i & 4) ? hz : -hz;
+    if (xf) { xf(ox, oy, oz, _tv); ox = _tv[0]; oy = _tv[1]; oz = _tv[2]; }
+    VX[i] = cx + ox; VY[i] = cy + oy; VZ[i] = cz + oz;
+  }
+  for (let f = 0; f < 6; f++) {
+    const idx = FACES[f], nb = FNRM[f];
+    let nx = nb[0], ny = nb[1], nz = nb[2];
+    if (xf) { xf(nx, ny, nz, _nv); nx = _nv[0]; ny = _nv[1]; nz = _nv[2]; }
+    let mx = 0, my = 0, mz = 0;
+    for (let k = 0; k < 4; k++) { const v = idx[k]; fxs[k] = VX[v]; fys[k] = VY[v]; fzs[k] = VZ[v]; mx += VX[v]; my += VY[v]; mz += VZ[v]; }
+    mx *= 0.25; my *= 0.25; mz *= 0.25;
+    // 背面剔除
+    if ((mx - cam.x) * nx + (my - cam.y) * ny + (mz - cam.z) * nz >= 0) continue;
+    const ndl = emissive ? 1.6 : (nx * LX + ny * LY + nz * LZ);
+    pushPoly(4, fxs, fys, fzs, shade(base, ndl, mz - cam.z));
+  }
+}
+
+/* ------------------------------ 发光精灵层 ------------------------------ */
+/* 子弹、尾焰、爆炸粒子：统一用 'lighter' 叠加在实体之后绘制。
+   光斑预渲染成离屏贴图并按颜色缓存，避免每帧创建上百个径向渐变 */
+const SPRITES = new Map();
+function glowSprite(c) {
+  let s = SPRITES.get(c);
+  if (!s) {
+    s = document.createElement('canvas'); s.width = s.height = 64;
+    const g2 = s.getContext('2d');
+    const rg = g2.createRadialGradient(32, 32, 0, 32, 32, 32);
+    rg.addColorStop(0, 'rgba(' + c + ',1)');
+    rg.addColorStop(0.32, 'rgba(' + c + ',0.42)');
+    rg.addColorStop(1, 'rgba(' + c + ',0)');
+    g2.fillStyle = rg; g2.fillRect(0, 0, 64, 64);
+    SPRITES.set(c, s);
+  }
+  return s;
+}
+const GLOW = [];
+let glowCount = 0;
+function addGlow(x, y, z, r, color, alpha) {
+  const dz = z - cam.z;
+  if (dz < NEAR || glowCount > 240) return;
+  const f = FOV / dz;
+  let g = GLOW[glowCount];
+  if (!g) { g = { x: 0, y: 0, r: 0, c: '', a: 0 }; GLOW[glowCount] = g; }
+  g.x = W * 0.5 + (x - cam.x) * f;
+  g.y = H * 0.5 - (y - cam.y) * f;
+  g.r = Math.min(Math.max(2, r * f * 2.4), 300);
+  g.c = color; g.a = alpha;
+  glowCount++;
+}
+
+/* ================================ 游戏状态 ============================== */
+const DEMO = (function () {
+  try { return new URLSearchParams(window.location.search).get('demo') === '1'; } catch (e) { return false; }
+})();
+
+const KEYS = Object.create(null);
+const input = { x: 0, y: 0, fire: false, dash: false };
+
+const G = {
+  state: 'start',            // start | play | over
+  score: 0, best: 0, hp: 100, maxHp: 100,
+  px: 0, py: 7, vx: 0, vy: 0,
+  speed: 70, speedTarget: 70, energy: 100,
+  roll: 0, pitch: 0, yaw: 0,
+  cool: 0, dist: 0, time: 0, shake: 0, flash: 0,
+  spawn: 1.2, kills: 0, deathT: 0
+};
+
+const LIMIT_X = 14, LIMIT_Y_LO = 1.6, LIMIT_Y_HI = 20;
+const BULLET_SPD = 210, EBULLET_SPD = 62;
+
+let walls = [], obstacles = [], drones = [], bullets = [], ebullets = [], parts = [];
+
+/* ------------------------------ 世界生成 ------------------------------- */
+function makeWallSeg(side, z) {
+  const w = rand(4, 8);
+  // 内侧面固定在 ±21，保证永远在玩家活动范围 (±14) 之外
+  return {
+    side: side, z: z, x: side * (21 + w), w: w, h: rand(5, 19), d: rand(6, 11),
+    base: side < 0 ? [96, 76, 78] : [86, 70, 76]
+  };
+}
+function seedWalls() {
+  walls.length = 0;
+  for (let s = -1; s <= 1; s += 2) for (let i = 0; i < 16; i++) walls.push(makeWallSeg(s, i * 17 + rand(-4, 4)));
+}
+function spawnObstacle() {
+  const r = Math.random();
+  if (r < 0.5) {                                   // 从地面升起的石柱（不可摧毁）
+    const h = rand(6, 15), w = rand(1.4, 3.2);     // 底面贴地 y=0，顶面在 y=h（低于天花板，可以翻越）
+    obstacles.push({ x: rand(-11, 11), y: h * 0.5, z: 250, hx: w, hy: h * 0.5, hz: w, hp: Infinity, base: [104, 84, 74], spin: 0 });
+  } else {                                         // 悬浮金属块（可摧毁）
+    const w = rand(1.3, 2.6);
+    obstacles.push({ x: rand(-11, 11), y: rand(3, 16), z: 250, hx: w, hy: w * rand(0.6, 1.4), hz: w, hp: 2, base: [92, 104, 118], spin: rand(-1.2, 1.2) });
+  }
+}
+function spawnDrone() {
+  drones.push({
+    x: rand(-11, 11), y: rand(3, 17), z: 250,
+    ph: rand(0, 6.28), amp: rand(0.8, 3.2), sp: rand(0.6, 1.5),
+    rot: 0, hp: 2, cool: rand(0.8, 2.4), hit: false
+  });
+}
+
+function reset(autoplay) {
+  G.state = (DEMO || autoplay) ? 'play' : 'start';
+  G.score = 0; G.hp = G.maxHp; G.px = 0; G.py = 7; G.vx = 0; G.vy = 0;
+  G.speed = G.speedTarget = 70; G.energy = 100;
+  G.roll = G.pitch = G.yaw = 0;
+  G.cool = 0; G.dist = 0; G.time = 0; G.shake = 0; G.flash = 0; G.spawn = 1.0; G.kills = 0; G.deathT = 0;
+  obstacles.length = drones.length = bullets.length = ebullets.length = parts.length = 0;
+  seedWalls();
+}
+
+window.addEventListener('keydown', function (e) {
+  if (e.repeat) { KEYS[e.code] = true; return; }
+  KEYS[e.code] = true;
+  if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].indexOf(e.code) >= 0) e.preventDefault();
+  if (G.state === 'start') { G.state = 'play'; G.dist = 0; return; }
+  if (e.code === 'KeyR') reset(true);          // R 直接重开一局
+});
+window.addEventListener('keyup', function (e) { KEYS[e.code] = false; });
+window.addEventListener('blur', function () { for (const k in KEYS) KEYS[k] = false; });
+
+/* ------------------------------- 自动演示 ------------------------------ */
+/* 简单 AI：锁定最近无人机做瞄准修正，同时对前方威胁做横向/纵向规避 */
+function demoBrain(dt) {
+  let tx = G.px, ty = 9, fire = false;
+  // 1) 选目标
+  let best = null, bz = 1e9;
+  for (const d of drones) if (d.z > 18 && d.z < 200 && d.z < bz) { bz = d.z; best = d; }
+  if (best) {
+    tx = best.x; ty = best.y;
+    if (Math.abs(best.x - G.px) < 2.6 && Math.abs(best.y - G.py) < 2.6) fire = true;
+  }
+  // 2) 规避：对 60 单位内、横向投影重叠的障碍物施加排斥
+  let push = 0, lift = 0;
+  for (const o of obstacles) {
+    if (o.z < 4 || o.z > 70) continue;
+    const dx = o.x - G.px, dy = o.y - G.py;
+    if (Math.abs(dx) < o.hx + 4.5 && Math.abs(dy) < o.hy + 3.0) {
+      const urg = 1 - o.z / 70;
+      push -= Math.sign(dx || 1) * urg * 2.2;
+      // 地面石柱（不可摧毁）往上翻越；悬浮块就近上下绕开
+      if (o.hp === Infinity) lift += urg * 1.8; else lift -= Math.sign(dy || 1) * urg * 1.4;
+    }
+  }
+  tx = clamp(tx + push * 6, -11, 11);
+  ty = clamp(ty + lift * 6, 3, 18);
+  input.x = clamp((tx - G.px) * 0.55, -1, 1);
+  input.y = clamp((ty - G.py) * 0.55, -1, 1);
+  input.fire = fire;
+  input.dash = Math.sin(G.time * 0.37) > 0.6 && push === 0;   // 空域干净时才加速
+}
+
+/* ------------------------------- 粒子/爆炸 ----------------------------- */
+const PCOL = ['255,236,170', '255,150,60', '255,80,40'];
+function boom(x, y, z, n, big) {
+  for (let i = 0; i < n && parts.length < 200; i++) {
+    const a = rand(0, 6.283), b = rand(-1, 1), s = rand(4, big ? 26 : 15);
+    const flat = Math.sqrt(1 - b * b), life = rand(0.25, big ? 1.0 : 0.6);
+    parts.push({
+      x: x, y: y, z: z,
+      vx: Math.cos(a) * s * flat, vy: Math.sin(a) * s * flat + rand(0, 4), vz: b * s,
+      life: life, max: life, r: rand(0.18, big ? 0.9 : 0.45), c: PCOL[i % 3]
+    });
+  }
+}
+
+/* ================================= 更新 ================================ */
+function update(dt) {
+  // ---- 输入采集
+  if (!DEMO) {
+    input.x = (KEYS['KeyD'] || KEYS['ArrowRight'] ? 1 : 0) - (KEYS['KeyA'] || KEYS['ArrowLeft'] ? 1 : 0);
+    input.y = (KEYS['KeyW'] || KEYS['ArrowUp'] ? 1 : 0) - (KEYS['KeyS'] || KEYS['ArrowDown'] ? 1 : 0);
+    input.fire = !!KEYS['Space'];
+    input.dash = !!(KEYS['ShiftLeft'] || KEYS['ShiftRight']);
+  } else if (G.state === 'play') demoBrain(dt);
+
+  if (G.state !== 'play') {
+    // 结束画面：世界继续缓慢流动，碎片继续飞
+    G.deathT += dt;
+    const sp = G.state === 'over' ? 18 : 42;
+    scrollWorld(dt, sp);
+    updateParts(dt, sp);
+    G.shake *= Math.pow(0.02, dt);
+    if (DEMO && G.state === 'over' && G.deathT > 3.2) reset();
+    return;
+  }
+
+  G.time += dt;
+
+  // ---- 冲刺 / 速度
+  const canDash = input.dash && G.energy > 1;
+  G.speedTarget = canDash ? 138 : 72 + Math.min(26, G.time * 0.35);
+  G.energy = clamp(G.energy + (canDash ? -34 : 16) * dt, 0, 100);
+  G.speed += (G.speedTarget - G.speed) * Math.min(1, dt * 3.2);
+
+  // ---- 机动（带惯性，撞到边界会被夹住）
+  const acc = 58;
+  G.vx += input.x * acc * dt; G.vy += input.y * acc * dt;
+  const damp = Math.pow(0.0016, dt);
+  G.vx *= damp; G.vy *= damp;
+  G.px += G.vx * dt; G.py += G.vy * dt;
+  if (G.px < -LIMIT_X) { G.px = -LIMIT_X; G.vx *= -0.25; }
+  if (G.px > LIMIT_X) { G.px = LIMIT_X; G.vx *= -0.25; }
+  if (G.py < LIMIT_Y_LO) { G.py = LIMIT_Y_LO; G.vy *= -0.25; }
+  if (G.py > LIMIT_Y_HI) { G.py = LIMIT_Y_HI; G.vy *= -0.25; }
+
+  // 姿态：横滚/偏航跟随横向输入，俯仰跟随纵向输入
+  const k = Math.min(1, dt * 6);
+  G.roll += (-input.x * 0.52 - G.roll) * k;
+  G.yaw += (input.x * 0.22 - G.yaw) * k;
+  G.pitch += (input.y * 0.20 - G.pitch) * k;
+
+  // ---- 开火
+  G.cool -= dt;
+  if (input.fire && G.cool <= 0) {
+    G.cool = 0.1;
+    const off = 1.32 * Math.cos(G.roll), offy = 1.32 * Math.sin(G.roll);
+    for (let s = -1; s <= 1; s += 2) {
+      bullets.push({ x: G.px + s * off, y: G.py - 0.75 + s * offy, z: 1.2, vx: G.vx * 0.12, vy: G.vy * 0.12 });
+    }
+  }
+
+  // ---- 世界流动与生成
+  scrollWorld(dt, G.speed);
+  G.spawn -= dt;
+  if (G.spawn <= 0) {
+    const diff = 1 + Math.min(1.6, G.time / 55);
+    G.spawn = rand(0.45, 1.05) / diff;
+    if (Math.random() < 0.55) spawnDrone(); else spawnObstacle();
+  }
+
+  // ---- 无人机行为
+  for (let i = drones.length - 1; i >= 0; i--) {
+    const d = drones[i];
+    d.ph += dt * d.sp; d.rot += dt * 14;
+    d.x += Math.cos(d.ph) * d.amp * dt;
+    d.y += Math.sin(d.ph * 0.7) * d.amp * 0.5 * dt;
+    d.x = clamp(d.x, -13, 13); d.y = clamp(d.y, 2.5, 19);
+    if (d.z < 150 && d.z > 25) {
+      d.cool -= dt;
+      if (d.cool <= 0) {
+        d.cool = rand(1.6, 3.4);
+        const dx = G.px - d.x, dy = G.py - d.y, t = d.z / EBULLET_SPD;
+        ebullets.push({ x: d.x, y: d.y, z: d.z, vx: dx / t * 0.55, vy: dy / t * 0.55 });
+      }
+    }
+    // 撞机
+    if (!d.hit && d.z < 1.6 && d.z > -2.4 && Math.abs(d.x - G.px) < 2.4 && Math.abs(d.y - G.py) < 2.4) {
+      d.hit = true; damage(13); boom(d.x, d.y, d.z, 16, false); drones.splice(i, 1); continue;
+    }
+    if (d.z < -26) drones.splice(i, 1);
+  }
+
+  // ---- 障碍物
+  for (let i = obstacles.length - 1; i >= 0; i--) {
+    const o = obstacles[i];
+    if (o.spin) o.rot = (o.rot || 0) + o.spin * dt;
+    if (!o.hitP && o.z < o.hz + 1.1 && o.z > -o.hz - 2.6 &&
+      Math.abs(o.x - G.px) < o.hx + 1.25 && Math.abs(o.y - G.py) < o.hy + 1.7) {
+      o.hitP = true; damage(o.hp === Infinity ? 26 : 18); boom(G.px, G.py, 1, 20, true);
+    }
+    if (o.z < -30) obstacles.splice(i, 1);
+  }
+
+  // ---- 我方子弹（扫掠检测，避免高速穿透）
+  for (let i = bullets.length - 1; i >= 0; i--) {
+    const b = bullets[i];
+    const z0 = b.z; b.z += BULLET_SPD * dt; b.x += b.vx * dt; b.y += b.vy * dt;
+    let dead = b.z > 255;
+    if (!dead) {
+      for (let j = drones.length - 1; j >= 0 && !dead; j--) {
+        const d = drones[j];
+        if (d.z >= z0 - 2 && d.z <= b.z + 2 && Math.abs(d.x - b.x) < 1.7 && Math.abs(d.y - b.y) < 1.5) {
+          d.hp--; dead = true;
+          if (d.hp <= 0) {
+            boom(d.x, d.y, d.z, 18, false); drones.splice(j, 1);
+            G.kills++; G.score += 100 + (G.speed > 120 ? 50 : 0);
+          } else boom(d.x, d.y, d.z, 4, false);
+        }
+      }
+      for (let j = obstacles.length - 1; j >= 0 && !dead; j--) {
+        const o = obstacles[j];
+        if (o.z >= z0 - o.hz - 1 && o.z <= b.z + o.hz + 1 && Math.abs(o.x - b.x) < o.hx + 0.6 && Math.abs(o.y - b.y) < o.hy + 0.6) {
+          dead = true;
+          if (o.hp !== Infinity) {
+            o.hp--;
+            if (o.hp <= 0) { boom(o.x, o.y, o.z, 22, true); obstacles.splice(j, 1); G.score += 40; }
+            else boom(b.x, b.y, o.z - o.hz, 4, false);
+          } else boom(b.x, b.y, o.z - o.hz, 5, false);
+        }
+      }
+    }
+    if (dead) bullets.splice(i, 1);
+  }
+
+  // ---- 敌方子弹
+  for (let i = ebullets.length - 1; i >= 0; i--) {
+    const b = ebullets[i];
+    b.z -= (EBULLET_SPD + G.speed) * dt; b.x += b.vx * dt; b.y += b.vy * dt;
+    if (b.z < 1.5 && b.z > -3 && Math.abs(b.x - G.px) < 1.6 && Math.abs(b.y - G.py) < 1.9) {
+      damage(7); boom(b.x, b.y, b.z, 8, false); ebullets.splice(i, 1); continue;
+    }
+    if (b.z < -20) ebullets.splice(i, 1);
+  }
+
+  updateParts(dt, G.speed);
+  G.shake *= Math.pow(0.015, dt);
+  G.flash *= Math.pow(0.02, dt);
+  G.score += G.speed * dt * 0.35;            // 里程分
+}
+
+function scrollWorld(dt, sp) {
+  const d = sp * dt;
+  G.dist += d;
+  for (const o of obstacles) o.z -= d;
+  for (const o of drones) o.z -= d;
+  for (let i = 0; i < walls.length; i++) {
+    const w = walls[i];
+    w.z -= d;
+    if (w.z < -28) {                          // 循环复用墙段
+      let far = -1e9;
+      for (const q of walls) if (q.side === w.side && q.z > far) far = q.z;
+      walls[i] = makeWallSeg(w.side, far + rand(13, 22));
+    }
+  }
+}
+
+function updateParts(dt, sp) {
+  for (let i = parts.length - 1; i >= 0; i--) {
+    const p = parts[i];
+    p.life -= dt;
+    if (p.life <= 0) { parts.splice(i, 1); continue; }
+    p.x += p.vx * dt; p.y += p.vy * dt; p.z += p.vz * dt - sp * dt;
+    p.vy -= 9 * dt; p.vx *= 0.96; p.vz *= 0.96;
+  }
+}
+
+function damage(n) {
+  if (G.state !== 'play') return;
+  G.hp -= n; G.shake = Math.min(1.4, G.shake + n / 26); G.flash = 1;
+  if (G.hp <= 0) {
+    G.hp = 0; G.state = 'over'; G.deathT = 0;
+    G.best = Math.max(G.best, G.score | 0);
+    boom(G.px, G.py, 0, 60, true);
+  }
+}
+
+/* ================================= 绘制 ================================ */
+function drawSky() {
+  if (!skyGrad) {
+    skyGrad = ctx.createLinearGradient(0, 0, 0, H * 0.5 + 2);
+    skyGrad.addColorStop(0, '#0a1030');
+    skyGrad.addColorStop(0.55, '#2d3a68');
+    skyGrad.addColorStop(0.88, '#9a6a6a');
+    skyGrad.addColorStop(1, '#e09a62');
+    groundGrad = ctx.createLinearGradient(0, H * 0.5, 0, H);
+    groundGrad.addColorStop(0, 'rgb(182,126,96)');
+    groundGrad.addColorStop(0.18, 'rgb(104,74,70)');
+    groundGrad.addColorStop(1, 'rgb(34,27,34)');
+  }
+  ctx.fillStyle = skyGrad; ctx.fillRect(0, 0, W, H * 0.5 + 2);
+  // 落日
+  const sunX = W * 0.5 - cam.x * FOV / 600, sunY = H * 0.5 - 26;
+  const g = ctx.createRadialGradient(sunX, sunY, 2, sunX, sunY, Math.max(70, H * 0.17));
+  g.addColorStop(0, 'rgba(255,222,170,0.95)');
+  g.addColorStop(0.35, 'rgba(255,150,80,0.45)');
+  g.addColorStop(1, 'rgba(255,120,60,0)');
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H * 0.52);
+  ctx.fillStyle = groundGrad; ctx.fillRect(0, H * 0.5, W, H * 0.5 + 1);
+}
+
+/* 地面网格：横向线按飞行距离滚动，纵向线固定世界 x */
+function drawGrid() {
+  const GS = 14, FARZ = 240;
+  ctx.lineWidth = 1;
+  const off = G.dist % GS;
+  for (let i = 1; i <= 18; i++) {
+    const dz = i * GS - off - cam.z;
+    if (dz < NEAR) continue;
+    const f = FOV / dz, y = H * 0.5 + cam.y * f;
+    if (y > H + 2 || y < H * 0.5) continue;
+    const a = 0.30 * (1 - i / 19);
+    ctx.strokeStyle = 'rgba(255,186,130,' + a.toFixed(3) + ')';
+    ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke();
+  }
+  const zn = 4 - cam.z, zf = FARZ - cam.z;
+  const fn = FOV / zn, ff = FOV / zf;
+  const y1 = H * 0.5 + cam.y * fn, y2 = H * 0.5 + cam.y * ff;
+  for (let gx = -42; gx <= 42; gx += GS) {
+    const x1 = W * 0.5 + (gx - cam.x) * fn, x2 = W * 0.5 + (gx - cam.x) * ff;
+    if ((x1 < -200 && x2 < -200) || (x1 > W + 200 && x2 > W + 200)) continue;
+    ctx.strokeStyle = 'rgba(255,186,130,0.17)';
+    ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+  }
+}
+
+/* ------------------------------ 机甲几何体 ----------------------------- */
+let mxf = null;
+function makeXf(roll, pitch, yaw) {
+  const cr = Math.cos(roll), sr = Math.sin(roll);
+  const cp = Math.cos(pitch), sp = Math.sin(pitch);
+  const cy = Math.cos(yaw), sy = Math.sin(yaw);
+  return function (x, y, z, out) {
+    // Z 轴横滚
+    let x1 = x * cr - y * sr, y1 = x * sr + y * cr, z1 = z;
+    // X 轴俯仰
+    let y2 = y1 * cp - z1 * sp, z2 = y1 * sp + z1 * cp;
+    // Y 轴偏航
+    out[0] = x1 * cy + z2 * sy; out[1] = y2; out[2] = -x1 * sy + z2 * cy;
+  };
+}
+
+const C_BODY = [124, 136, 154], C_DARK = [52, 60, 74], C_MET = [96, 104, 118];
+const C_ACC = [226, 108, 40], C_VIS = [120, 236, 255];
+
+function drawMech() {
+  const x = G.px, y = G.py, z = 0;
+  const xf = mxf;
+  // 躯干
+  pushBox(x, y + 0.05, z, 0.95, 1.10, 0.62, C_BODY, xf);
+  pushBox(x, y + 0.10, z + 0.50, 0.42, 0.52, 0.22, C_ACC, xf, true);   // 胸口能量核
+  pushBox(x, y - 0.95, z, 0.78, 0.34, 0.52, C_DARK, xf);               // 腰
+  // 头
+  pushBox(x, y + 1.48, z + 0.06, 0.34, 0.30, 0.34, C_MET, xf);
+  pushBox(x, y + 1.50, z + 0.40, 0.26, 0.11, 0.06, C_VIS, xf, true);   // 面罩
+  // 肩 / 臂 / 炮
+  for (let s = -1; s <= 1; s += 2) {
+    pushBox(x + s * 1.22, y + 0.72, z, 0.46, 0.46, 0.52, C_BODY, xf);
+    pushBox(x + s * 1.28, y - 0.18, z + 0.06, 0.27, 0.62, 0.28, C_DARK, xf);
+    pushBox(x + s * 1.30, y - 0.92, z + 0.52, 0.30, 0.30, 0.92, C_MET, xf);
+    pushBox(x + s * 1.30, y - 0.92, z + 1.42, 0.13, 0.13, 0.22, C_DARK, xf);  // 枪口
+  }
+  // 腿 / 脚部推进器
+  for (let s = -1; s <= 1; s += 2) {
+    pushBox(x + s * 0.44, y - 1.95, z - 0.04, 0.30, 0.72, 0.36, C_BODY, xf);
+    pushBox(x + s * 0.44, y - 2.78, z - 0.10, 0.34, 0.20, 0.50, C_DARK, xf);
+  }
+  // 背包 + 翼
+  pushBox(x, y + 0.42, z - 0.78, 0.70, 0.72, 0.36, C_MET, xf);
+  for (let s = -1; s <= 1; s += 2) pushBox(x + s * 1.05, y + 0.52, z - 0.86, 0.36, 0.50, 0.16, C_ACC, xf);
+
+  // 尾焰（发光层，长度随速度/冲刺变化）
+  const boost = clamp((G.speed - 70) / 68, 0, 1);
+  const len = 0.6 + boost * 1.5;
+  for (let s = -1; s <= 1; s += 2) {
+    const fl = 1 + Math.random() * 0.35;
+    for (let i = 0; i < 4; i++) {
+      const t = i / 4;
+      xf(s * 0.44, -2.95, -0.55 - t * len * fl, _tv);
+      addGlow(x + _tv[0], y + _tv[1], z + _tv[2], (0.46 - t * 0.09) * fl, i < 2 ? '255,230,180' : '255,130,50', 0.75 - t * 0.14);
+    }
+    xf(s * 1.05, 0.42, -1.0 - len * 0.6 * fl, _tv);
+    addGlow(x + _tv[0], y + _tv[1], z + _tv[2], 0.3 * fl, '160,220,255', 0.55);
+  }
+}
+
+/* ------------------------------ 敌机几何体 ----------------------------- */
+function drawDrone(d) {
+  const xf = makeXf(0, 0, d.rot * 0.35);
+  pushBox(d.x, d.y, d.z, 0.72, 0.42, 0.78, [74, 62, 70], xf);
+  pushBox(d.x, d.y + 0.02, d.z - 0.78, 0.26, 0.26, 0.22, [255, 60, 60], xf, true);  // 尾灯
+  pushBox(d.x, d.y + 0.05, d.z + 0.80, 0.30, 0.16, 0.12, [255, 70, 50], xf, true);  // 前端红眼
+  for (let s = -1; s <= 1; s += 2) {
+    pushBox(d.x + s * 0.95, d.y + 0.30, d.z, 0.42, 0.10, 0.42, [48, 44, 56], xf);
+    pushBox(d.x + s * 0.95, d.y + 0.46, d.z, 0.62 * Math.abs(Math.cos(d.rot)) + 0.06, 0.05, 0.1, [150, 160, 175], xf);  // 旋翼
+  }
+  if (d.z < 170) addGlow(d.x, d.y + 0.02, d.z - 0.9, 0.34, '255,70,60', 0.5);
+}
+
+function drawWorld() {
+  // 峡谷岩壁
+  for (const w of walls) {
+    if (w.z < -28 || w.z > 265) continue;
+    pushBox(w.x, w.h * 0.5, w.z, w.w, w.h * 0.5, w.d, w.base, null);
+    pushBox(w.x + (w.side < 0 ? w.w * 0.6 : -w.w * 0.6), w.h * 0.28, w.z, w.w * 0.5, w.h * 0.28, w.d * 0.7, [78, 64, 68], null);
+  }
+  // 障碍物
+  for (const o of obstacles) {
+    if (o.z < -30 || o.z > 262) continue;
+    const xf = o.spin ? makeXf(o.rot || 0, 0, (o.rot || 0) * 0.6) : null;
+    pushBox(o.x, o.y, o.z, o.hx, o.hy, o.hz, o.base, xf);
+    if (o.hp !== Infinity) {   // 可摧毁块的警示条
+      pushBox(o.x, o.y, o.z, o.hx * 1.02, o.hy * 0.22, o.hz * 1.02, [240, 190, 60], xf, true);
+    }
+  }
+  // 无人机
+  for (const d of drones) { if (d.z > -8 && d.z < 255) drawDrone(d); }
+}
+
+function drawProjectiles() {
+  for (const b of bullets) {
+    addGlow(b.x, b.y, b.z, 0.22, '200,255,220', 0.95);
+    addGlow(b.x, b.y, b.z - 2.0, 0.15, '120,255,160', 0.55);
+    addGlow(b.x, b.y, b.z - 4.0, 0.10, '80,220,140', 0.3);
+  }
+  for (const b of ebullets) {
+    addGlow(b.x, b.y, b.z, 0.26, '255,200,120', 0.9);
+    addGlow(b.x, b.y, b.z + 1.6, 0.17, '255,90,60', 0.5);
+  }
+  for (const p of parts) {
+    const t = p.life / p.max;
+    addGlow(p.x, p.y, p.z, p.r * (0.4 + t * 0.9), p.c, t * 0.95);
+  }
+}
+
+function flushPolys() {
+  ORDER.length = polyCount;
+  for (let i = 0; i < polyCount; i++) ORDER[i] = i;
+  ORDER.sort(function (a, b) { return POOL[b].depth - POOL[a].depth; });   // 远 -> 近
+  for (let i = 0; i < polyCount; i++) {
+    const p = POOL[ORDER[i]];
+    ctx.beginPath();
+    ctx.moveTo(p.sx[0], p.sy[0]);
+    for (let k = 1; k < p.n; k++) ctx.lineTo(p.sx[k], p.sy[k]);
+    ctx.closePath();
+    ctx.fillStyle = p.color; ctx.fill();
+    ctx.strokeStyle = p.color; ctx.lineWidth = 1; ctx.stroke();   // 缝合抗锯齿缝隙
+  }
+  polyCount = 0;
+}
+
+function flushGlows() {
+  ctx.globalCompositeOperation = 'lighter';
+  for (let i = 0; i < glowCount; i++) {
+    const g = GLOW[i];
+    if (g.x < -g.r || g.x > W + g.r || g.y < -g.r || g.y > H + g.r) continue;
+    ctx.globalAlpha = g.a < 0 ? 0 : (g.a > 1 ? 1 : g.a);
+    ctx.drawImage(glowSprite(g.c), g.x - g.r, g.y - g.r, g.r * 2, g.r * 2);
+  }
+  ctx.globalAlpha = 1;
+  ctx.globalCompositeOperation = 'source-over';
+  glowCount = 0;
+}
+
+/* --------------------------------- HUD -------------------------------- */
+function text(s, x, y, size, color, align, weight) {
+  ctx.font = (weight || '600') + ' ' + size + 'px ui-monospace, "SF Mono", Menlo, Consolas, monospace';
+  ctx.textAlign = align || 'left';
+  ctx.textBaseline = 'alphabetic';
+  ctx.fillStyle = color;
+  ctx.fillText(s, x, y);
+}
+
+function drawHUD() {
+  // 准星（机甲正前方 70 单位处）
+  const dz = 70 - cam.z, f = FOV / dz;
+  const rx = W * 0.5 + (G.px + G.yaw * 10 - cam.x) * f, ry = H * 0.5 - (G.py - cam.y) * f;
+  ctx.strokeStyle = 'rgba(140,255,200,0.75)'; ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.arc(rx, ry, 13, 0, 6.2832);
+  ctx.moveTo(rx - 22, ry); ctx.lineTo(rx - 15, ry);
+  ctx.moveTo(rx + 15, ry); ctx.lineTo(rx + 22, ry);
+  ctx.moveTo(rx, ry - 22); ctx.lineTo(rx, ry - 15);
+  ctx.stroke();
+
+  // 左上面板
+  const px = 18, py = 22;
+  ctx.fillStyle = 'rgba(6,12,20,0.46)';
+  ctx.fillRect(px - 8, py - 16, 260, 108);
+  ctx.strokeStyle = 'rgba(120,236,255,0.35)'; ctx.lineWidth = 1;
+  ctx.strokeRect(px - 8, py - 16, 260, 108);
+
+  text('SCORE  ' + String(G.score | 0).padStart(6, '0'), px, py + 4, 20, '#8ff0ff', 'left', '700');
+
+  // 血量条
+  text('HULL', px, py + 30, 12, '#9fb3c8');
+  const bw = 170, bx = px + 48, by = py + 20;
+  ctx.fillStyle = 'rgba(255,255,255,0.12)'; ctx.fillRect(bx, by, bw, 12);
+  const hpR = G.hp / G.maxHp;
+  ctx.fillStyle = hpR > 0.5 ? '#46e08a' : (hpR > 0.25 ? '#ffc24a' : '#ff4a4a');
+  ctx.fillRect(bx, by, bw * hpR, 12);
+  ctx.strokeStyle = 'rgba(255,255,255,0.35)'; ctx.strokeRect(bx + 0.5, by + 0.5, bw, 12);
+  text((G.hp | 0) + '%', bx + bw + 8, by + 11, 12, '#cfe3f5');
+
+  // 推进条
+  text('BOOST', px, py + 52, 12, '#9fb3c8');
+  ctx.fillStyle = 'rgba(255,255,255,0.12)'; ctx.fillRect(bx, py + 42, bw, 8);
+  ctx.fillStyle = G.energy > 20 ? '#59b8ff' : '#ff8a4a';
+  ctx.fillRect(bx, py + 42, bw * (G.energy / 100), 8);
+
+  // 速度 / 里程 / 击坠
+  text('SPD ' + (G.speed * 1.6).toFixed(0) + ' km/h', px, py + 76, 14, G.speed > 120 ? '#ffd166' : '#cfe3f5');
+  text('ALT ' + G.py.toFixed(1) + '  KILL ' + G.kills, px + 150, py + 76, 12, '#9fb3c8');
+
+  if (DEMO) text('● AUTO DEMO', W - 18, 34, 14, 'rgba(255,120,120,0.9)', 'right', '700');
+}
+
+const INSTR = [
+  'W A S D / 方向键   上下左右机动',
+  '空格              双臂实弹齐射',
+  'Shift             推进器冲刺',
+  'R                 坠毁后重新出击',
+  '',
+  '击落敌方无人机得分，撞击岩柱与敌机会损伤装甲',
+  '网址后加 ?demo=1 可进入自动演示模式'
+];
+
+function drawOverlay() {
+  ctx.fillStyle = 'rgba(4,8,16,0.62)'; ctx.fillRect(0, 0, W, H);
+  const cx = W * 0.5, cy = H * 0.5;
+  if (G.state === 'start') {
+    text('峡 谷 机 甲', cx, cy - 120, 46, '#8ff0ff', 'center', '800');
+    text('低 空 突 进', cx, cy - 78, 20, 'rgba(226,138,80,0.95)', 'center', '600');
+    const ix = Math.max(16, cx - 230);
+    for (let i = 0; i < INSTR.length; i++) {
+      text(INSTR[i], ix, cy - 24 + i * 26, 15, i > 4 ? '#9fb3c8' : '#dfe9f5');
+    }
+    const a = 0.55 + 0.45 * Math.sin(performance.now() / 320);
+    text('按任意键启动机体', cx, cy + 180, 22, 'rgba(255,220,140,' + a.toFixed(2) + ')', 'center', '700');
+  } else {
+    text('机 体 损 毁', cx, cy - 60, 42, '#ff6a5a', 'center', '800');
+    text('最终得分  ' + (G.score | 0), cx, cy - 6, 24, '#8ff0ff', 'center', '700');
+    text('击坠 ' + G.kills + ' 架   飞行 ' + (G.dist / 100).toFixed(1) + ' km   最佳 ' + G.best, cx, cy + 28, 15, '#9fb3c8', 'center');
+    const a = 0.55 + 0.45 * Math.sin(performance.now() / 320);
+    text('按 R 重新出击', cx, cy + 86, 22, 'rgba(255,220,140,' + a.toFixed(2) + ')', 'center', '700');
+  }
+}
+
+/* ------------------------------- 帧绘制 -------------------------------- */
+function render() {
+  // 摄像机跟随（部分跟随以保留高度感），加受击抖动
+  const sh = G.shake;
+  cam.x = G.px * 0.8 + (Math.random() - 0.5) * sh * 1.2;
+  cam.y = G.py * 0.85 + 2.6 + (Math.random() - 0.5) * sh * 1.2;
+  cam.z = -16;
+
+  drawSky();
+  drawGrid();
+  drawWorld();
+  if (G.state !== 'over' || G.deathT < 0.12) drawMech();
+  flushPolys();
+  drawProjectiles();
+  flushGlows();
+
+  if (G.flash > 0.02) {   // 受击红闪
+    ctx.fillStyle = 'rgba(255,40,40,' + (G.flash * 0.3).toFixed(3) + ')';
+    ctx.fillRect(0, 0, W, H);
+  }
+  // 速度线（冲刺时的视觉反馈）
+  const boost = clamp((G.speed - 95) / 50, 0, 1);
+  if (boost > 0.01 && G.state === 'play') {
+    ctx.strokeStyle = 'rgba(200,230,255,' + (boost * 0.22).toFixed(3) + ')';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    for (let i = 0; i < 16; i++) {
+      const a = (i / 16) * 6.2832 + G.time * 0.6;
+      const r0 = H * 0.30, r1 = r0 + 60 + boost * 150;
+      ctx.moveTo(W * 0.5 + Math.cos(a) * r0, H * 0.5 + Math.sin(a) * r0);
+      ctx.lineTo(W * 0.5 + Math.cos(a) * r1, H * 0.5 + Math.sin(a) * r1);
+    }
+    ctx.stroke();
+  }
+  // 暗角
+  const vg = ctx.createRadialGradient(W * 0.5, H * 0.5, Math.min(W, H) * 0.42, W * 0.5, H * 0.5, Math.max(W, H) * 0.78);
+  vg.addColorStop(0, 'rgba(0,0,0,0)');
+  vg.addColorStop(1, 'rgba(0,0,0,0.55)');
+  ctx.fillStyle = vg; ctx.fillRect(0, 0, W, H);
+
+  drawHUD();
+  if (G.state !== 'play') drawOverlay();
+}
+
+/* ------------------------------- 主循环 -------------------------------- */
+/* 固定步长累加器：保证物理在任何刷新率下表现一致，目标 60Hz */
+const STEP = 1 / 60;
+let acc = 0, last = performance.now();
+
+function frame(now) {
+  let dt = (now - last) / 1000;
+  last = now;
+  if (dt > 0.25) dt = 0.25;        // 切后台回来不要一次性补算
+  acc += dt;
+  let guard = 0;
+  while (acc >= STEP && guard < 5) { update(STEP); acc -= STEP; guard++; }
+  if (guard >= 5) acc = 0;
+  mxf = makeXf(G.roll, G.pitch, G.yaw);
+  render();
+  requestAnimationFrame(frame);
+}
+
+resize();
+reset();
+mxf = makeXf(0, 0, 0);
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

@@ -1,0 +1,872 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Mech Flight</title>
+<style>
+  html, body { margin: 0; padding: 0; background: #000; overflow: hidden; height: 100%; }
+  body { font-family: ui-monospace, Menlo, Consolas, monospace; color: #cfe; user-select: none; -webkit-user-select: none; }
+  canvas { display: block; position: absolute; inset: 0; }
+  #hud {
+    position: fixed; top: 14px; left: 14px; pointer-events: none;
+    font-size: 13px; text-shadow: 0 0 6px #000, 0 0 2px #000; line-height: 1.45;
+    letter-spacing: 1px;
+  }
+  .lbl { color: #8af; font-size: 10px; letter-spacing: 2px; opacity: 0.85; margin-top: 6px; }
+  .val { font-size: 18px; color: #cfe; font-weight: bold; }
+  .bar {
+    width: 230px; height: 9px; border: 1px solid #4a7; background: rgba(0,0,0,0.5);
+    margin: 3px 0 0; box-shadow: 0 0 8px rgba(0,255,150,0.25); position: relative;
+  }
+  .bar > div { height: 100%; transition: width 0.1s linear; }
+  #hpbar { background: linear-gradient(90deg, #f44, #fa4 60%, #4f8); }
+  #spdbar { background: linear-gradient(90deg, #4af, #8cf, #cff); }
+  .bar.hp { border-color: #f68; box-shadow: 0 0 8px rgba(255,100,150,0.25); }
+  #overlay {
+    position: fixed; inset: 0;
+    display: flex; align-items: center; justify-content: center; flex-direction: column;
+    text-align: center;
+    background: radial-gradient(ellipse at center, rgba(10,20,40,0.55), rgba(0,0,0,0.88));
+    pointer-events: none; transition: opacity 0.4s;
+  }
+  #overlay.hidden { opacity: 0; }
+  #title { font-size: 44px; letter-spacing: 14px; margin: 0; color: #cfe;
+           text-shadow: 0 0 10px #4af, 0 0 24px #28f; font-weight: 300; }
+  #subtitle { font-size: 11px; letter-spacing: 8px; color: #8af; margin: 8px 0 28px; }
+  .row { margin: 4px 0; font-size: 13px; letter-spacing: 2px; }
+  .key { display: inline-block; min-width: 76px; padding: 3px 10px; margin-right: 12px;
+         border: 1px solid #4a7; border-radius: 3px; color: #cfe; font-weight: bold;
+         background: rgba(0,40,70,0.3); }
+  .hint { margin-top: 30px; font-size: 11px; opacity: 0.65; letter-spacing: 3px; }
+  #note { position: fixed; bottom: 10px; right: 14px; font-size: 10px; opacity: 0.35;
+          letter-spacing: 1px; text-shadow: 0 0 4px #000; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="hud">
+  <div class="lbl">SCORE</div>
+  <div class="val" id="score">0</div>
+  <div class="lbl">INTEGRITY</div>
+  <div class="bar hp"><div id="hpbar" style="width:100%"></div></div>
+  <div class="lbl">VELOCITY</div>
+  <div class="bar"><div id="spdbar" style="width:30%"></div></div>
+  <div id="spd" style="font-size:11px;color:#cfe;letter-spacing:1px;margin-top:2px">—  m/s</div>
+</div>
+<div id="overlay">
+  <h1 id="title">MECH FLIGHT</h1>
+  <div id="subtitle">— ORBIT INCURSION —</div>
+  <div class="row"><span class="key">WASD / &larr;&uarr;&darr;&rarr;</span> MOVE</div>
+  <div class="row"><span class="key">SPACE</span> FIRE</div>
+  <div class="row"><span class="key">SHIFT</span> BOOST</div>
+  <div class="row"><span class="key">R</span> RESTART</div>
+  <div class="hint" id="hint">PRESS ANY KEY TO LAUNCH</div>
+</div>
+<div id="note">append  ?demo=1  to the URL for auto-demo mode</div>
+
+<script>
+'use strict';
+(function () {
+  // ---------- Canvas setup ----------
+  const canvas = document.getElementById('c');
+  const ctx = canvas.getContext('2d', { alpha: false });
+  const hud_score  = document.getElementById('score');
+  const hud_hp     = document.getElementById('hpbar');
+  const hud_spdbar = document.getElementById('spdbar');
+  const hud_spd    = document.getElementById('spd');
+  const overlay    = document.getElementById('overlay');
+  const overlay_title = document.getElementById('title');
+  const overlay_hint  = document.getElementById('hint');
+
+  let W = innerWidth, H = innerHeight, DPR = Math.min(devicePixelRatio || 1, 2);
+  function resize() {
+    W = innerWidth; H = innerHeight;
+    DPR = Math.min(devicePixelRatio || 1, 2);
+    canvas.width  = Math.floor(W * DPR);
+    canvas.height = Math.floor(H * DPR);
+    canvas.style.width  = W + 'px';
+    canvas.style.height = H + 'px';
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  }
+  addEventListener('resize', resize);
+  resize();
+
+  const DEMO = new URLSearchParams(location.search).get('demo') === '1';
+
+  // ---------- Input ----------
+  const keys = Object.create(null);
+  addEventListener('keydown', e => {
+    if (['Space','ArrowUp','ArrowDown','ArrowLeft','ArrowRight'].indexOf(e.code) >= 0) e.preventDefault();
+    keys[e.code] = true;
+    if (!started && !gameOver) { started = true; hideOverlay(); }
+    if (gameOver && e.code === 'KeyR') restart();
+  });
+  addEventListener('keyup',  e => { keys[e.code] = false; });
+  addEventListener('blur',   () => { for (const k in keys) keys[k] = false; });
+
+  // ---------- State ----------
+  let started = false;
+  let gameOver = false;
+  let gameOverAt = 0;
+  let score = 0, hp = 100, camZ = 0;
+  let baseSpeed = 55;
+  let boostTimer = 0, boostCooldown = 0;
+  let shootCooldown = 0, shootFlashTimer = 0;
+  let hitFlashTimer = 0, invulnTimer = 0;
+  let gameTime = 0;
+  let camX = 0, camY = 2;
+  let px = 0, py = 3;
+  let targetPx = 0, targetPy = 3;
+  let bank = 0;
+
+  const enemies = [], obstacles = [], bullets = [], particles = [];
+  const stars = [];
+  for (let i = 0; i < 90; i++) {
+    stars.push({ x: Math.random(), y: Math.random() * 0.55, size: Math.random() * 1.6 + 0.3 });
+  }
+
+  let enemySpawnTimer = 0, obstacleSpawnTimer = 0;
+
+  function showOverlay() { overlay.classList.remove('hidden'); }
+  function hideOverlay() { overlay.classList.add('hidden'); }
+
+  function restart() {
+    started = DEMO;
+    gameOver = false; gameOverAt = 0;
+    score = 0; hp = 100; camZ = 0;
+    camX = 0; camY = 2;
+    boostTimer = 0; boostCooldown = 0;
+    shootCooldown = 0; shootFlashTimer = 0;
+    hitFlashTimer = 0; invulnTimer = 0;
+    gameTime = 0;
+    px = 0; py = 3; targetPx = 0; targetPy = 3; bank = 0;
+    enemies.length = 0; obstacles.length = 0;
+    bullets.length = 0; particles.length = 0;
+    enemySpawnTimer = 0; obstacleSpawnTimer = 0;
+    overlay_title.textContent = 'MECH FLIGHT';
+    overlay_hint.textContent  = DEMO ? 'DEMO MODE — AUTO PILOT ENGAGED' : 'PRESS ANY KEY TO LAUNCH';
+    if (DEMO) hideOverlay(); else showOverlay();
+  }
+
+  if (DEMO) { started = true; hideOverlay(); overlay_hint.textContent = 'DEMO MODE — AUTO PILOT ENGAGED'; }
+
+  // ---------- 3D projection ----------
+  // Camera sits at (camX, camY, camZ) looking down +Z. Player mech is at (px, py, camZ+20).
+  const FOCAL = 520;
+  function project(wx, wy, wz) {
+    const dz = wz - camZ;
+    if (dz < 0.5) return null;
+    return {
+      x: W * 0.5 + (wx - camX) * FOCAL / dz,
+      y: H * 0.5 - (wy - camY) * FOCAL / dz,
+      s: FOCAL / dz,
+      dz: dz
+    };
+  }
+
+  // ---------- Entity spawn ----------
+  function spawnEnemy() {
+    enemies.push({
+      x: (Math.random() - 0.5) * 50,
+      y: Math.random() * 20 - 3,
+      z: camZ + 380 + Math.random() * 80,
+      vx: (Math.random() - 0.5) * 6,
+      vy: (Math.random() - 0.5) * 3,
+      vz: -(22 + Math.random() * 28),
+      r: 2.2,
+      ang: Math.random() * Math.PI * 2,
+      spin: (Math.random() - 0.5) * 3
+    });
+  }
+
+  function spawnObstacle() {
+    obstacles.push({
+      x: (Math.random() - 0.5) * 70,
+      y: Math.random() * 25 - 6,
+      z: camZ + 460 + Math.random() * 80,
+      r: 3 + Math.random() * 3,
+      ang: Math.random() * Math.PI * 2,
+      spin: (Math.random() - 0.5) * 1.2,
+      shape: Math.floor(Math.random() * 3)
+    });
+  }
+
+  function tryShoot() {
+    if (shootCooldown > 0 || gameOver) return;
+    shootCooldown = 0.12;
+    shootFlashTimer = 0.08;
+    // Dual-cannon fire, one bullet per shoulder
+    for (const side of [-1, 1]) {
+      bullets.push({
+        x: px + side * 1.8, y: py - 0.4, z: camZ + 21,
+        vz: 180, life: 3
+      });
+    }
+  }
+
+  function tryDash() {
+    if (gameOver || boostCooldown > 0 || boostTimer > 0) return;
+    boostTimer = 0.6;
+    boostCooldown = 1.8;
+  }
+
+  function explode(x, y, z, color) {
+    const n = 18;
+    for (let i = 0; i < n; i++) {
+      particles.push({
+        x: x, y: y, z: z,
+        vx: (Math.random() - 0.5) * 16,
+        vy: (Math.random() - 0.5) * 16,
+        vz: (Math.random() - 0.5) * 10,
+        life: 0.5 + Math.random() * 0.4,
+        max: 0.9,
+        color: color || '#ff8'
+      });
+    }
+  }
+
+  // ---------- Demo AI ----------
+  function demoAI() {
+    let threatX = 0, threatY = 0;
+    for (const e of enemies) {
+      const dz = e.z - (camZ + 20);
+      if (dz > 2 && dz < 150) {
+        const dx = e.x - px, dy = e.y - py;
+        if (Math.abs(dx) < 9 && Math.abs(dy) < 7) {
+          const w = 2 / dz;
+          threatX -= dx * w; threatY -= dy * w;
+        }
+      }
+    }
+    for (const o of obstacles) {
+      const dz = o.z - (camZ + 20);
+      if (dz > 2 && dz < 170) {
+        const dx = o.x - px, dy = o.y - py;
+        if (Math.abs(dx) < o.r + 6 && Math.abs(dy) < o.r + 5) {
+          const w = 3 / dz;
+          threatX -= dx * w; threatY -= dy * w;
+        }
+      }
+    }
+    let ix = 0, iy = 0;
+    if (threatX >  0.08) ix = 1; else if (threatX < -0.08) ix = -1;
+    else ix = -Math.sign(px) * 0.3;
+    if (threatY >  0.08) iy = 1; else if (threatY < -0.08) iy = -1;
+    else iy = (3 - py) * 0.08;
+    return { ix: ix, iy: iy, shoot: true, boost: Math.random() < 0.01 };
+  }
+
+  // ---------- Update ----------
+  function update(dt) {
+    gameTime += dt;
+
+    // Particles always animate (so death explosion keeps living)
+    for (let i = particles.length - 1; i >= 0; i--) {
+      const p = particles[i];
+      p.life -= dt;
+      p.x += p.vx * dt; p.y += p.vy * dt; p.z += p.vz * dt;
+      p.vx *= 0.96; p.vy *= 0.96; p.vz *= 0.96;
+      if (p.life <= 0) particles.splice(i, 1);
+    }
+
+    if (gameOver) {
+      // Auto-restart in demo mode so screenshots keep cycling
+      if (DEMO && gameTime - gameOverAt > 2.5) restart();
+      return;
+    }
+
+    // --- Input ---
+    let ix = 0, iy = 0;
+    if (DEMO) {
+      const inp = demoAI();
+      ix = inp.ix; iy = inp.iy;
+      if (inp.shoot) tryShoot();
+      if (inp.boost) tryDash();
+    } else {
+      if (keys['KeyA'] || keys['ArrowLeft'])  ix -= 1;
+      if (keys['KeyD'] || keys['ArrowRight']) ix += 1;
+      if (keys['KeyW'] || keys['ArrowUp'])    iy += 1;
+      if (keys['KeyS'] || keys['ArrowDown'])  iy -= 1;
+      if (keys['Space']) tryShoot();
+      if (keys['ShiftLeft'] || keys['ShiftRight']) tryDash();
+    }
+
+    const moveSpd = 36;
+    targetPx += ix * moveSpd * dt;
+    targetPy += iy * moveSpd * dt;
+    targetPx = Math.max(-24, Math.min(24, targetPx));
+    targetPy = Math.max(-5,  Math.min(18, targetPy));
+
+    // Smooth interpolate to target, so the mech glides
+    px += (targetPx - px) * Math.min(1, dt * 7);
+    py += (targetPy - py) * Math.min(1, dt * 6);
+
+    // Chase camera lags behind player a touch, giving parallax
+    camX += (px * 0.35       - camX) * Math.min(1, dt * 3);
+    camY += ((py * 0.3 + 2)  - camY) * Math.min(1, dt * 3);
+
+    // Mech banks into turns
+    bank += ((targetPx - px) * 0.14 - bank) * Math.min(1, dt * 8);
+
+    // Forward flight — speed ramps up slowly over time + boost burst
+    const curSpeed = baseSpeed + (boostTimer > 0 ? 70 : 0) + Math.min(gameTime * 0.3, 30);
+    camZ += curSpeed * dt;
+
+    // Timers
+    if (boostTimer    > 0) boostTimer    -= dt;
+    if (boostCooldown > 0) boostCooldown -= dt;
+    if (shootCooldown > 0) shootCooldown -= dt;
+    if (shootFlashTimer > 0) shootFlashTimer -= dt;
+    if (hitFlashTimer > 0) hitFlashTimer -= dt;
+    if (invulnTimer   > 0) invulnTimer   -= dt;
+
+    // Spawn pacing scales mildly with time
+    enemySpawnTimer    -= dt;
+    obstacleSpawnTimer -= dt;
+    if (enemySpawnTimer    <= 0) { spawnEnemy();    enemySpawnTimer    = 0.9 - Math.min(0.55, gameTime * 0.01); }
+    if (obstacleSpawnTimer <= 0) { spawnObstacle(); obstacleSpawnTimer = 1.3 - Math.min(0.6,  gameTime * 0.008); }
+
+    // Enemies drift, loosely home toward the player
+    for (let i = enemies.length - 1; i >= 0; i--) {
+      const e = enemies[i];
+      e.z += e.vz * dt;
+      e.x += e.vx * dt;
+      e.y += e.vy * dt;
+      e.ang += e.spin * dt;
+      const dx = px - e.x, dy = py - e.y;
+      e.vx += Math.sign(dx) * dt * 2;
+      e.vy += Math.sign(dy) * dt;
+      e.vx *= 0.99; e.vy *= 0.99;
+      if (e.z - camZ < -10) enemies.splice(i, 1);
+    }
+
+    // Obstacles just spin and scroll by
+    for (let i = obstacles.length - 1; i >= 0; i--) {
+      const o = obstacles[i];
+      o.ang += o.spin * dt;
+      if (o.z - camZ < -10) obstacles.splice(i, 1);
+    }
+
+    // Bullets + bullet-enemy collisions
+    for (let i = bullets.length - 1; i >= 0; i--) {
+      const b = bullets[i];
+      b.z += b.vz * dt;
+      b.life -= dt;
+      if (b.life <= 0 || b.z - camZ > 500) { bullets.splice(i, 1); continue; }
+      let hit = false;
+      for (let j = enemies.length - 1; j >= 0; j--) {
+        const e = enemies[j];
+        if (Math.abs(b.z - e.z) > e.r * 1.8) continue;
+        const dx = b.x - e.x, dy = b.y - e.y;
+        if (dx * dx + dy * dy < (e.r + 0.9) * (e.r + 0.9)) {
+          explode(e.x, e.y, e.z, '#ff8');
+          enemies.splice(j, 1);
+          score += 100;
+          hit = true; break;
+        }
+      }
+      if (hit) bullets.splice(i, 1);
+    }
+
+    // Player collisions
+    if (invulnTimer <= 0) {
+      for (let i = enemies.length - 1; i >= 0; i--) {
+        const e = enemies[i];
+        if (Math.abs(e.z - (camZ + 20)) > 3.5) continue;
+        const dx = e.x - px, dy = e.y - py;
+        if (dx * dx + dy * dy < 9) {
+          hp -= 12;
+          explode(e.x, e.y, e.z, '#f84');
+          enemies.splice(i, 1);
+          hitFlashTimer = 0.4; invulnTimer = 0.6;
+          break;
+        }
+      }
+      for (const o of obstacles) {
+        if (Math.abs(o.z - (camZ + 20)) > o.r + 1) continue;
+        const dx = o.x - px, dy = o.y - py;
+        const rr = o.r + 1.4;
+        if (dx * dx + dy * dy < rr * rr) {
+          hp -= 18;
+          explode(px, py, camZ + 20, '#f66');
+          hitFlashTimer = 0.6; invulnTimer = 0.9;
+          // Nudge the mech out of the pylon
+          targetPx -= Math.sign(dx) * 3;
+          targetPy -= Math.sign(dy) * 2;
+          break;
+        }
+      }
+    }
+
+    // Death
+    if (hp <= 0 && !gameOver) {
+      gameOver = true;
+      gameOverAt = gameTime;
+      hp = 0;
+      explode(px, py, camZ + 20, '#f66');
+      explode(px, py, camZ + 20, '#ff8');
+      overlay_title.textContent = 'MECH DESTROYED';
+      overlay_hint.textContent  = 'PRESS  R  TO REBOOT   —   FINAL SCORE: ' + score;
+      if (!DEMO) showOverlay();
+    }
+  }
+
+  // ---------- Rendering helpers ----------
+  function roundRect(x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.lineTo(x + w - r, y);
+    ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+    ctx.lineTo(x + w, y + h - r);
+    ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+    ctx.lineTo(x + r, y + h);
+    ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+    ctx.lineTo(x, y + r);
+    ctx.quadraticCurveTo(x, y, x + r, y);
+    ctx.closePath();
+  }
+
+  function drawStars() {
+    ctx.fillStyle = '#cfe';
+    for (const s of stars) {
+      // Slight parallax based on camera X
+      let nx = (s.x + camX * 0.0005) % 1; if (nx < 0) nx += 1;
+      const x = nx * W;
+      const y = s.y * H * 0.55;
+      ctx.globalAlpha = 0.35 + s.size * 0.3;
+      ctx.fillRect(x, y, s.size, s.size);
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  function drawMountains() {
+    // Procedurally placed canyon walls either side of the player
+    const spacing = 40;
+    const startI = Math.floor(camZ / spacing);
+    for (let i = 1; i <= 26; i++) {
+      const idx = startI + i;
+      const z = idx * spacing;
+      const dz = z - camZ;
+      if (dz < 10 || dz > 900) continue;
+      for (const side of [-1, 1]) {
+        const seed = Math.sin(idx * 12.9 + side * 7.3) * 43758.5;
+        const r = seed - Math.floor(seed);
+        const baseX = side * (50 + r * 18);
+        const h  = 10 + ((idx * 13 + side * 5) % 7) + r * 14;
+        const w  = 18 + r * 12;
+        const b1 = project(baseX - w, -8, z);
+        const b2 = project(baseX + w, -8, z);
+        const top = project(baseX + (r - 0.5) * 8, -8 + h, z);
+        if (!b1 || !b2 || !top) continue;
+        const fog = Math.max(0, 1 - dz / 800);
+        ctx.fillStyle   = 'rgba(30, 50, 90, ' + (0.9 * fog).toFixed(3) + ')';
+        ctx.strokeStyle = 'rgba(80, 120, 170, ' + (0.45 * fog).toFixed(3) + ')';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(b1.x, b1.y);
+        ctx.lineTo(top.x, top.y);
+        ctx.lineTo(b2.x, b2.y);
+        ctx.closePath();
+        ctx.fill(); ctx.stroke();
+      }
+    }
+  }
+
+  function drawGround() {
+    const groundY = -8;
+    const spacing = 20;
+    ctx.lineWidth = 1;
+
+    // Lines along flight direction — create vanishing-point rush
+    for (let x = -120; x <= 120; x += 15) {
+      const p1 = project(x, groundY, camZ + 5);
+      const p2 = project(x, groundY, camZ + 600);
+      if (!p1 || !p2) continue;
+      const grad = ctx.createLinearGradient(p1.x, p1.y, p2.x, p2.y);
+      grad.addColorStop(0, 'rgba(110, 185, 225, 0.45)');
+      grad.addColorStop(1, 'rgba(50, 90, 140, 0)');
+      ctx.strokeStyle = grad;
+      ctx.beginPath();
+      ctx.moveTo(p1.x, p1.y);
+      ctx.lineTo(p2.x, p2.y);
+      ctx.stroke();
+    }
+
+    // Transverse lines slide under the mech
+    const startI = Math.floor(camZ / spacing);
+    for (let i = 1; i <= 32; i++) {
+      const z = (startI + i) * spacing;
+      const dz = z - camZ;
+      if (dz < 2) continue;
+      const p1 = project(-200, groundY, z);
+      const p2 = project(200, groundY, z);
+      if (!p1 || !p2) continue;
+      const alpha = Math.max(0, 1 - dz / 500);
+      ctx.strokeStyle = 'rgba(110, 185, 225, ' + (alpha * 0.55).toFixed(3) + ')';
+      ctx.beginPath();
+      ctx.moveTo(p1.x, p1.y);
+      ctx.lineTo(p2.x, p2.y);
+      ctx.stroke();
+    }
+  }
+
+  function drawEnemy(e) {
+    const p = project(e.x, e.y, e.z);
+    if (!p) return;
+    const s = p.s * 2.4;
+    const fog = Math.max(0.15, Math.min(1, 1 - p.dz / 500));
+    ctx.globalAlpha = fog;
+    ctx.save();
+    ctx.translate(p.x, p.y);
+    ctx.rotate(e.ang);
+    // Wing-like hexagon body
+    ctx.fillStyle = '#7a2a3a';
+    ctx.strokeStyle = '#ff8844';
+    ctx.lineWidth = Math.max(0.5, s * 0.08);
+    ctx.beginPath();
+    ctx.moveTo(-s * 1.8, 0);
+    ctx.lineTo(-s * 0.4, -s * 0.45);
+    ctx.lineTo( s * 0.4, -s * 0.45);
+    ctx.lineTo( s * 1.8, 0);
+    ctx.lineTo( s * 0.4,  s * 0.45);
+    ctx.lineTo(-s * 0.4,  s * 0.45);
+    ctx.closePath();
+    ctx.fill(); ctx.stroke();
+    // Central pod
+    ctx.fillStyle = '#541020';
+    ctx.beginPath();
+    ctx.moveTo(0, -s * 0.6);
+    ctx.lineTo(s * 0.55, 0);
+    ctx.lineTo(0, s * 0.6);
+    ctx.lineTo(-s * 0.55, 0);
+    ctx.closePath();
+    ctx.fill(); ctx.stroke();
+    // Glowing eye
+    ctx.fillStyle = '#ffcc55';
+    ctx.beginPath();
+    ctx.arc(0, 0, s * 0.26, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+    ctx.globalAlpha = 1;
+  }
+
+  function drawObstacle(o) {
+    const p = project(o.x, o.y, o.z);
+    if (!p) return;
+    const s = p.s * o.r;
+    const fog = Math.max(0.15, Math.min(1, 1 - p.dz / 600));
+    ctx.globalAlpha = fog;
+    ctx.save();
+    ctx.translate(p.x, p.y);
+    ctx.rotate(o.ang);
+    ctx.fillStyle = '#334055';
+    ctx.strokeStyle = '#88a0c0';
+    ctx.lineWidth = Math.max(0.6, s * 0.06);
+    ctx.beginPath();
+    if (o.shape === 0) {
+      // Jagged asteroid
+      ctx.moveTo(-s,        -s * 0.6);
+      ctx.lineTo(-s * 0.3,  -s);
+      ctx.lineTo( s * 0.6,  -s * 0.8);
+      ctx.lineTo( s,         s * 0.2);
+      ctx.lineTo( s * 0.3,   s);
+      ctx.lineTo(-s * 0.6,   s * 0.8);
+      ctx.lineTo(-s * 0.9,   s * 0.1);
+    } else if (o.shape === 1) {
+      // Hex plate
+      for (let i = 0; i < 6; i++) {
+        const a = i * Math.PI / 3;
+        const x = Math.cos(a) * s, y = Math.sin(a) * s;
+        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      }
+    } else {
+      // Plus-shaped pylon
+      ctx.moveTo(-s * 0.4, -s);
+      ctx.lineTo( s * 0.4, -s);
+      ctx.lineTo( s * 0.4, -s * 0.3);
+      ctx.lineTo( s,       -s * 0.3);
+      ctx.lineTo( s,        s * 0.3);
+      ctx.lineTo( s * 0.4,  s * 0.3);
+      ctx.lineTo( s * 0.4,  s);
+      ctx.lineTo(-s * 0.4,  s);
+      ctx.lineTo(-s * 0.4,  s * 0.3);
+      ctx.lineTo(-s,        s * 0.3);
+      ctx.lineTo(-s,       -s * 0.3);
+      ctx.lineTo(-s * 0.4, -s * 0.3);
+    }
+    ctx.closePath();
+    ctx.fill(); ctx.stroke();
+    // Highlight for fake lighting
+    ctx.fillStyle = 'rgba(160, 210, 255, 0.18)';
+    ctx.beginPath();
+    ctx.arc(-s * 0.3, -s * 0.3, s * 0.45, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+    ctx.globalAlpha = 1;
+  }
+
+  function drawBullet(b) {
+    const p = project(b.x, b.y, b.z);
+    if (!p) return;
+    const s = Math.max(1.5, p.s * 0.3);
+    const tail = project(b.x, b.y, b.z - 12);
+    ctx.strokeStyle = '#ffee88';
+    ctx.fillStyle   = '#ffffdd';
+    ctx.lineWidth = Math.max(1, s * 0.6);
+    if (tail) {
+      ctx.beginPath();
+      ctx.moveTo(p.x, p.y);
+      ctx.lineTo(tail.x, tail.y);
+      ctx.stroke();
+    }
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, s, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  function drawParticle(p) {
+    const pr = project(p.x, p.y, p.z);
+    if (!pr) return;
+    const alpha = Math.max(0, p.life / p.max);
+    const s = Math.max(1, pr.s * 0.5 * alpha);
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = p.color;
+    ctx.beginPath();
+    ctx.arc(pr.x, pr.y, s, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.globalAlpha = 1;
+  }
+
+  function drawMech() {
+    const p = project(px, py, camZ + 20);
+    if (!p) return;
+    const s = p.s * 1.5;
+    ctx.save();
+    ctx.translate(p.x, p.y);
+    ctx.rotate(-bank * 0.5);
+
+    // Flicker on hit
+    if (invulnTimer > 0 && Math.floor(gameTime * 20) % 2 === 0) {
+      ctx.globalAlpha = 0.35;
+    }
+
+    // --- Twin back thruster flames ---
+    const flameMul = boostTimer > 0 ? 2.2 : 1;
+    const flicker  = 0.85 + Math.random() * 0.3;
+    for (const side of [-1, 1]) {
+      const fx = side * s * 0.45;
+      const fy = s * 1.85;
+      const fg = ctx.createRadialGradient(fx, fy, 0, fx, fy, s * 2.8 * flameMul * flicker);
+      fg.addColorStop(0,    'rgba(255, 255, 255, 0.95)');
+      fg.addColorStop(0.2,  'rgba(255, 240, 180, 0.85)');
+      fg.addColorStop(0.55, 'rgba(255, 130, 50, 0.55)');
+      fg.addColorStop(1,    'rgba(255, 60, 0, 0)');
+      ctx.fillStyle = fg;
+      ctx.beginPath();
+      ctx.ellipse(fx, fy, s * 0.7 * flameMul, s * 2.0 * flameMul * flicker, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // --- Legs ---
+    ctx.lineWidth = Math.max(1, s * 0.09);
+    for (const side of [-1, 1]) {
+      ctx.fillStyle   = '#2a3a52';
+      ctx.strokeStyle = '#0a1830';
+      roundRect(side * s * 0.6 - s * 0.35, s * 0.4, s * 0.7, s * 1.3, s * 0.12);
+      ctx.fill(); ctx.stroke();
+      // Foot thruster cup
+      ctx.fillStyle = '#0a1420';
+      ctx.beginPath();
+      ctx.arc(side * s * 0.6, s * 1.7, s * 0.26, 0, Math.PI);
+      ctx.fill();
+      ctx.fillStyle = 'rgba(120, 210, 255, 0.85)';
+      ctx.beginPath();
+      ctx.arc(side * s * 0.6, s * 1.7, s * 0.14, 0, Math.PI);
+      ctx.fill();
+    }
+
+    // --- Arms + gun barrels ---
+    for (const side of [-1, 1]) {
+      ctx.fillStyle = '#1e2a40';
+      ctx.strokeStyle = '#0a1830';
+      roundRect(side * s * 1.5 - s * 0.35, -s * 0.3, s * 0.7, s * 1.4, s * 0.1);
+      ctx.fill(); ctx.stroke();
+      ctx.fillStyle = '#0a1018';
+      ctx.beginPath();
+      ctx.rect(side * s * 1.5 - s * 0.14, s * 1.0, s * 0.28, s * 0.8);
+      ctx.fill(); ctx.stroke();
+      // Gun tip indicator
+      ctx.fillStyle = '#ff8844';
+      ctx.beginPath();
+      ctx.arc(side * s * 1.5, s * 1.78, s * 0.08, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // --- Torso with gradient shading ---
+    const torsoGrd = ctx.createLinearGradient(-s, -s, s, s);
+    torsoGrd.addColorStop(0,   '#5a7aa0');
+    torsoGrd.addColorStop(0.5, '#3a5a82');
+    torsoGrd.addColorStop(1,   '#1e3252');
+    ctx.fillStyle = torsoGrd;
+    ctx.strokeStyle = '#0a1830';
+    ctx.lineWidth = Math.max(1, s * 0.1);
+    roundRect(-s * 1.0, -s * 0.9, s * 2.0, s * 1.8, s * 0.22);
+    ctx.fill(); ctx.stroke();
+
+    // Chest center seam
+    ctx.strokeStyle = 'rgba(180, 220, 255, 0.25)';
+    ctx.lineWidth = Math.max(0.5, s * 0.04);
+    ctx.beginPath();
+    ctx.moveTo(0, -s * 0.8); ctx.lineTo(0, s * 0.8);
+    ctx.stroke();
+
+    // Chest core glow
+    const coreGlow = 0.55 + Math.sin(gameTime * 4) * 0.25;
+    const coreGrd = ctx.createRadialGradient(0, 0, 0, 0, 0, s * 0.45);
+    coreGrd.addColorStop(0,   'rgba(220, 245, 255, ' + (coreGlow + 0.3).toFixed(2) + ')');
+    coreGrd.addColorStop(0.5, 'rgba(80, 200, 255, '  + coreGlow.toFixed(2) + ')');
+    coreGrd.addColorStop(1,   'rgba(40, 100, 180, 0)');
+    ctx.fillStyle = coreGrd;
+    ctx.beginPath();
+    ctx.arc(0, 0, s * 0.45, 0, Math.PI * 2);
+    ctx.fill();
+
+    // --- Shoulder pads (drawn after arms, over them) ---
+    ctx.fillStyle = '#4a6a90';
+    ctx.strokeStyle = '#0a1830';
+    for (const side of [-1, 1]) {
+      roundRect(side * s * 1.5 - s * 0.55, -s * 0.9, s * 1.1, s * 0.5, s * 0.12);
+      ctx.fill(); ctx.stroke();
+    }
+
+    // --- Head ---
+    ctx.fillStyle = '#4a6a90';
+    roundRect(-s * 0.5, -s * 1.55, s * 1.0, s * 0.8, s * 0.14);
+    ctx.fill(); ctx.stroke();
+    // Visor housing
+    ctx.fillStyle = '#060a16';
+    roundRect(-s * 0.4, -s * 1.38, s * 0.8, s * 0.26, s * 0.06);
+    ctx.fill();
+    // Visor glow
+    const visAlpha = 0.75 + Math.sin(gameTime * 6) * 0.2;
+    ctx.fillStyle = 'rgba(100, 220, 255, ' + visAlpha.toFixed(2) + ')';
+    roundRect(-s * 0.35, -s * 1.33, s * 0.7, s * 0.14, s * 0.04);
+    ctx.fill();
+
+    // Antenna
+    ctx.strokeStyle = '#2a3a52';
+    ctx.lineWidth = Math.max(0.8, s * 0.06);
+    ctx.beginPath();
+    ctx.moveTo(s * 0.28, -s * 1.55);
+    ctx.lineTo(s * 0.45, -s * 2.1);
+    ctx.stroke();
+    ctx.fillStyle = '#ff8844';
+    ctx.beginPath();
+    ctx.arc(s * 0.45, -s * 2.1, s * 0.09, 0, Math.PI * 2);
+    ctx.fill();
+
+    // --- Muzzle flash ---
+    if (shootFlashTimer > 0) {
+      const fa = Math.min(1, shootFlashTimer / 0.08);
+      for (const side of [-1, 1]) {
+        const mg = ctx.createRadialGradient(side * s * 1.5, s * 1.9, 0, side * s * 1.5, s * 1.9, s * 0.7);
+        mg.addColorStop(0,   'rgba(255, 255, 220, ' + fa.toFixed(2) + ')');
+        mg.addColorStop(0.5, 'rgba(255, 180, 80, '  + (fa * 0.7).toFixed(2) + ')');
+        mg.addColorStop(1,   'rgba(255, 100, 30, 0)');
+        ctx.fillStyle = mg;
+        ctx.beginPath();
+        ctx.arc(side * s * 1.5, s * 1.9, s * 0.7, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    ctx.globalAlpha = 1;
+    ctx.restore();
+  }
+
+  function drawSpeedLines() {
+    ctx.strokeStyle = 'rgba(180, 230, 255, 0.4)';
+    ctx.lineWidth = 1;
+    for (let i = 0; i < 28; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const r1 = 90 + Math.random() * 100;
+      const r2 = r1 + 40 + Math.random() * 70;
+      ctx.beginPath();
+      ctx.moveTo(W / 2 + Math.cos(a) * r1, H / 2 + Math.sin(a) * r1);
+      ctx.lineTo(W / 2 + Math.cos(a) * r2, H / 2 + Math.sin(a) * r2);
+      ctx.stroke();
+    }
+  }
+
+  function drawCrosshair() {
+    const cx = W / 2, cy = H / 2 - 20;
+    ctx.strokeStyle = 'rgba(100, 220, 255, 0.5)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.arc(cx, cy, 14, 0, Math.PI * 2);
+    ctx.moveTo(cx - 22, cy); ctx.lineTo(cx - 8, cy);
+    ctx.moveTo(cx + 8,  cy); ctx.lineTo(cx + 22, cy);
+    ctx.moveTo(cx, cy - 22); ctx.lineTo(cx, cy - 8);
+    ctx.moveTo(cx, cy + 8);  ctx.lineTo(cx, cy + 22);
+    ctx.stroke();
+  }
+
+  // ---------- Main render ----------
+  function render() {
+    // Sky gradient — top is deep space, horizon is warmer
+    const g = ctx.createLinearGradient(0, 0, 0, H);
+    g.addColorStop(0,    '#040812');
+    g.addColorStop(0.4,  '#0e1830');
+    g.addColorStop(0.6,  '#1e2a4a');
+    g.addColorStop(0.72, '#3a4a78');
+    g.addColorStop(0.82, '#5a7098');
+    g.addColorStop(1,    '#1a2240');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, W, H);
+
+    drawStars();
+    drawMountains();
+    drawGround();
+
+    // Depth-sort world entities so farther things draw first (painter's algorithm)
+    const items = [];
+    for (const e of enemies)   items.push({ z: e.z, fn: drawEnemy,    o: e });
+    for (const o of obstacles) items.push({ z: o.z, fn: drawObstacle, o: o });
+    for (const b of bullets)   items.push({ z: b.z, fn: drawBullet,   o: b });
+    for (const p of particles) items.push({ z: p.z, fn: drawParticle, o: p });
+    items.sort((a, b) => b.z - a.z);
+    for (const it of items) it.fn(it.o);
+
+    drawMech();
+
+    if (boostTimer > 0) drawSpeedLines();
+    if (!gameOver) drawCrosshair();
+
+    if (hitFlashTimer > 0) {
+      ctx.fillStyle = 'rgba(255, 60, 60, ' + Math.min(0.55, hitFlashTimer).toFixed(3) + ')';
+      ctx.fillRect(0, 0, W, H);
+    }
+
+    // HUD text updates
+    hud_score.textContent = score;
+    hud_hp.style.width = Math.max(0, hp) + '%';
+    const curSpeed = baseSpeed + (boostTimer > 0 ? 70 : 0) + Math.min(gameTime * 0.3, 30);
+    hud_spdbar.style.width = Math.min(100, curSpeed * 0.65) + '%';
+    hud_spd.textContent = Math.round(curSpeed) + '  m/s' + (boostTimer > 0 ? '   \u2605 BOOST' : '');
+  }
+
+  // ---------- Main loop ----------
+  let lastT = performance.now();
+  function frame(now) {
+    const dt = Math.min(0.05, (now - lastT) / 1000);
+    lastT = now;
+    if (started) update(dt);
+    render();
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
