@@ -48,7 +48,7 @@
 
 | 模型 | 思考档位 | 用时 | 按 API 标价折算 | 输出 Token | 行数 |
 |---|---|---|---|---|---|
-| Claude Opus 4.6（[文件](mech-flight-six-opus/opus-4-6.html)，**会连续闪烁**） | high | 35 分 54 秒 | 4.62 美元 | 124,971 | 888 |
+| Claude Opus 4.6（[文件](https://github.com/toolroam/claude-remakes/blob/main/mech-flight-six-opus/opus-4-6.html)，**会连续闪烁**） | high | 35 分 54 秒 | 4.62 美元 | 124,971 | 888 |
 | Claude Opus 4.7 | xhigh | 11 分 01 秒 | 3.55 美元 | 59,525 | 872 |
 | Claude Opus 4.8 | high | 4 分 19 秒 | 1.00 美元 | 19,914 | 651 |
 | Claude Opus 5 | high | 10 分 23 秒 | 2.89 美元 | 47,642 | 809 |
